@@ -1,6 +1,10 @@
 """HTTP proxy in front of Jellyfin that fails selected requests on demand.
 
 Point an add-on at http://faultproxy:8096 instead of http://jellyfin:8096.
+With PLEX_UPSTREAM set (host:port, kdev sets it with KDEV_PLEX=1) it also listens
+on port 32400 in front of Plex: http://faultproxy:32400. Requests to Plex get the
+upstream's name as Host header, Plex refuses others without a token. Both use the
+same rules; Plex requests are logged with PLEX in front.
 Every request is passed through unchanged unless it matches a rule in
 /data/faults.json, which is read on every request, e.g.
 
@@ -31,6 +35,8 @@ import threading
 import time
 
 UPSTREAM = (os.environ.get('UPSTREAM_HOST', 'jellyfin'), int(os.environ.get('UPSTREAM_PORT', '8096')))
+PLEX_UPSTREAM = os.environ.get('PLEX_UPSTREAM', '')  # host:port
+PLEX_PORT = 32400
 RULES = '/data/faults.json'
 LOG = '/data/faults.log'
 lock = threading.Lock()
@@ -88,7 +94,16 @@ def pipe(source, target):
             pass
 
 
+def set_host(headers, host):
+    """HEADERS with the Host header replaced by HOST."""
+    return [line for line in headers if not line.lower().startswith('host:')] + ['Host: ' + host]
+
+
 class Handler(socketserver.BaseRequestHandler):
+    upstream = UPSTREAM
+    host = None  # Host header for the upstream, None: the client's
+    prefix = ''  # in front of log lines
+
     def handle(self):
         client = self.request
         data = b''
@@ -115,30 +130,32 @@ class Handler(socketserver.BaseRequestHandler):
 
         rule = None if upgrade else take_rule(method, target)
         if rule and rule.get('drop'):
-            log('DROP {} {}'.format(method, target))
+            log(self.prefix + 'DROP {} {}'.format(method, target))
             return
         if rule and 'body' in rule:
             status = rule.get('status', 200)
             body = rule['body'].encode()
-            log('BODY {} {} {}'.format(status, method, target))
+            log(self.prefix + 'BODY {} {} {}'.format(status, method, target))
             client.sendall('HTTP/1.1 {} Fault\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n'
                            .format(status, rule.get('content_type', 'application/json'), len(body)).encode() + body)
             return
         if rule and 'status' in rule:
-            log('{} {} {}'.format(rule['status'], method, target))
+            log(self.prefix + '{} {} {}'.format(rule['status'], method, target))
             client.sendall('HTTP/1.1 {} Fault\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
                            .format(rule['status']).encode())
             return
         if rule and 'delay' in rule:
-            log('DELAY {} {} {}'.format(rule['delay'], method, target))
+            log(self.prefix + 'DELAY {} {} {}'.format(rule['delay'], method, target))
             time.sleep(rule['delay'])
 
         if not upgrade:
             headers = [line for line in headers if not line.lower().startswith(('connection:', 'keep-alive:'))]
             headers.append('Connection: close')
+        if self.host:
+            headers = set_host(headers, self.host)
         request = '\r\n'.join([lines[0]] + headers).encode('latin-1') + b'\r\n\r\n' + body
 
-        upstream = socket.create_connection(UPSTREAM)
+        upstream = socket.create_connection(self.upstream)
         try:
             upstream.sendall(request)
             if stream:
@@ -154,5 +171,16 @@ class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+class PlexHandler(Handler):
+    prefix = 'PLEX '
+
+
+if PLEX_UPSTREAM:
+    PlexHandler.upstream = (PLEX_UPSTREAM.rsplit(':', 1)[0], int(PLEX_UPSTREAM.rsplit(':', 1)[1]))
+    PlexHandler.host = PLEX_UPSTREAM
+
+
 if __name__ == '__main__':
+    if PLEX_UPSTREAM:
+        threading.Thread(target=Server(('0.0.0.0', PLEX_PORT), PlexHandler).serve_forever, daemon=True).start()
     Server(('0.0.0.0', 8096), Handler).serve_forever()

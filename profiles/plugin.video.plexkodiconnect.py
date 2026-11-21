@@ -12,6 +12,9 @@ helper add-ons (plugin.video.plexkodiconnect.movies/.tvshows, which are not in K
 repository) from PKC's own repository. Other settings and the synced library stay as they
 are. kdev runs it while Kodi is stopped.
 
+With KDEV_PLEX_FAULTPROXY=1 PKC goes through the fault proxy (http://faultproxy:32400), so
+kdev fault can fail selected Plex requests.
+
 started() runs once Kodi is up again: it waits for PKC's sync at Kodi start and prints how
 long it took (from kodi.log) and how many movies and episodes are in Kodi's library.
 """
@@ -27,7 +30,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 
 ADDON_ID = 'plugin.video.plexkodiconnect'
 HELPERS = {'plugin.video.plexkodiconnect.movies': '3.0.2', 'plugin.video.plexkodiconnect.tvshows': '3.0.2'}
@@ -46,9 +49,16 @@ SYNC_DONE = ('Initial start-up full sync successful', 'Done initial sync on Kodi
 SYNC_FAILED = ('Initial start-up full sync unsuccessful', 'Startup sync has not yet been successful')
 
 
-def settings(plex):
-    """PKC settings for the server PLEX (seed data)."""
-    address = urllib.parse.urlparse(plex['internal'])
+def server_url(kdev, plex):
+    """Plex directly, or through the fault proxy with KDEV_PLEX_FAULTPROXY=1 (kdev fault)."""
+    if kdev.env().get('KDEV_PLEX_FAULTPROXY', '').lower() in ('1', 'true', 'yes', 'on'):
+        return plex['faultproxy']
+    return plex['internal']
+
+
+def settings(plex, url):
+    """PKC settings for the server PLEX (seed data) at URL."""
+    address = urllib.parse.urlparse(url)
     return {
         'ipaddress': address.hostname, 'port': str(address.port), 'https': 'false',
         'plex_servername': plex['name'], 'plex_machineIdentifier': plex['machine_identifier'],
@@ -161,7 +171,8 @@ def seed(kdev, seed_data, args):
     if old and old.group(1) not in ('', plex['machine_identifier']):
         print('kdev: the Plex server is a new one, PKC keeps the items of the old one until '
               './kdev reset --yes')
-    values = settings(plex)
+    url = server_url(kdev, plex)
+    values = settings(plex, url)
     # PKC asks for a Kodi restart when it makes its device id itself
     client_id = re.search(r'<setting id="plex_client_Id"[^>/]*>([^<]+)</setting>', text)
     values['plex_client_Id'] = client_id.group(1) if client_id else str(uuid.uuid4())
@@ -176,12 +187,20 @@ def seed(kdev, seed_data, args):
     update_xml(os.path.join(userdata, 'advancedsettings.xml'), 'advancedsettings',
                lambda root: set_advanced(root, 'videolibrary/cleanonupdate', 'false'))
     install_addons(kdev)
-    print('kdev: PlexKodiConnect connected to {} ({}) at {}'.format(
-        plex['name'], plex['machine_identifier'], plex['internal']))
+    os.makedirs(os.path.dirname(marker_path(kdev)), exist_ok=True)
+    with open(marker_path(kdev), 'w') as f:
+        f.write(str(time.time()))
+    print('kdev: PlexKodiConnect connected to {} ({}) at {}'.format(plex['name'], plex['machine_identifier'], url))
 
 
 def log_time(line):
-    return datetime.strptime(line[:23], '%Y-%m-%d %H:%M:%S.%f').timestamp()
+    # Kodi in the container logs in UTC
+    return datetime.strptime(line[:23], '%Y-%m-%d %H:%M:%S.%f').replace(tzinfo=timezone.utc).timestamp()
+
+
+def marker_path(kdev):
+    """seed() writes the time into it: started() only reads a Kodi run that began later."""
+    return os.path.join(kdev.KODI_HOME, 'temp', 'kdev-plexkodiconnect-seeded')
 
 
 def sync_state(lines):
@@ -198,10 +217,23 @@ def sync_state(lines):
     return None, None
 
 
-def current_run(kdev):
-    lines = open(kdev.KODI_LOG, errors='replace').read().splitlines() if os.path.exists(kdev.KODI_LOG) else []
+def run_after(lines, since):
+    """The lines of the last Kodi run in LINES (kodi.log) if it started after SINCE, else []."""
     starts = [i for i, line in enumerate(lines) if 'Starting Kodi' in line]
-    return lines[starts[-1]:] if starts else []
+    if not starts or log_time(lines[starts[-1]]) < since:
+        return []
+    return lines[starts[-1]:]
+
+
+def current_run(kdev):
+    """kodi.log of the Kodi run started after seed(); right after the start kodi.log can still
+    be the one of the run before."""
+    lines = open(kdev.KODI_LOG, errors='replace').read().splitlines() if os.path.exists(kdev.KODI_LOG) else []
+    try:
+        since = float(open(marker_path(kdev)).read())
+    except (OSError, ValueError):
+        since = 0
+    return run_after(lines, since)
 
 
 def library_counts(kdev):

@@ -242,6 +242,10 @@ class Plex(unittest.TestCase):
         self.assertEqual(cmd[cmd.index('--profile') + 1], 'plex')
         self.assertLess(cmd.index('--profile'), cmd.index('up'))
 
+    def test_fault_proxy_in_front_of_plex_only_with_plex(self):
+        self.assertNotIn('compose.plex.yaml', self.compose_args({}, 'up', '-d'))
+        self.assertIn('compose.plex.yaml', self.compose_args({'KDEV_PLEX': '1'}, 'up', '-d'))
+
     def test_down_stops_plex_too(self):
         self.assertIn('--profile', self.compose_args({}, 'down'))
 
@@ -280,7 +284,7 @@ class PlexKodiConnectProfile(unittest.TestCase):
     plex = {'internal': 'http://plex:32400', 'name': 'kdev-plex', 'machine_identifier': 'abc'}
 
     def test_server_and_setup_done(self):
-        values = self.profile.settings(self.plex)
+        values = self.profile.settings(self.plex, 'http://plex:32400')
         self.assertEqual((values['ipaddress'], values['port'], values['https']), ('plex', '32400', 'false'))
         self.assertEqual(values['plex_machineIdentifier'], 'abc')
         # no library choice dialog for this server, no install questions, no plex.tv
@@ -290,6 +294,15 @@ class PlexKodiConnectProfile(unittest.TestCase):
         self.assertTrue(values['username'])
         # it would set a password on Kodi's web server
         self.assertEqual(values['enableTextureCache'], 'false')
+
+    def test_through_the_fault_proxy(self):
+        plex = dict(self.plex, internal='http://kdev-plex:32400', faultproxy='http://faultproxy:32400')
+        kdev_mod = mock.Mock()
+        kdev_mod.env.return_value = {}
+        self.assertEqual(self.profile.server_url(kdev_mod, plex), 'http://kdev-plex:32400')
+        kdev_mod.env.return_value = {'KDEV_PLEX_FAULTPROXY': '1'}
+        url = self.profile.server_url(kdev_mod, plex)
+        self.assertEqual(self.profile.settings(plex, url)['ipaddress'], 'faultproxy')
 
     def test_masterlock_sources_once(self):
         import xml.etree.ElementTree as ET
@@ -315,6 +328,13 @@ class PlexKodiConnectProfile(unittest.TestCase):
         self.assertAlmostEqual(done[1], 12.5)
         self.assertEqual(state([line(1, 'Doing initial sync on Kodi startup'),
                                 line(2, 'Startup sync has not yet been successful')]), ('failed', None))
+
+    def test_only_a_kodi_run_after_the_seed(self):
+        start = '2026-11-21 16:00:00.000 T:1 info <general>: Starting Kodi from Debian'
+        lines = [start, 'x']
+        at = self.profile.log_time(start)
+        self.assertEqual(self.profile.run_after(lines, at - 5), lines)
+        self.assertEqual(self.profile.run_after(lines, at + 5), [])
 
     def test_repository_zip(self):
         index = ('<addons><addon id="metadata.themoviedb.org.python" version="3.2.2"><extension '

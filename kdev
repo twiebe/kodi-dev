@@ -37,6 +37,7 @@ JF_INTERNAL_URL = 'http://jellyfin:8096'
 # Plex Media Server, only with KDEV_PLEX=1 (compose profile plex): no plex.tv account, the
 # Docker networks may use it without a token (ALLOWED_NETWORKS in compose.yaml)
 PLEX_INTERNAL_URL = 'http://kdev-plex:32400'  # Plex refuses other host names without a token
+PLEX_FAULTPROXY_URL = 'http://faultproxy:32400'  # compose.plex.yaml
 PLEX_PORT = 32400  # host port of the default environment, instance k adds 10*k
 CLIENT_AUTH = 'MediaBrowser Client="kodi-dev", Device="kdev", DeviceId="kdev", Version="1.0"'
 
@@ -104,7 +105,7 @@ def env():
         values.update(read_env(os.path.join(folder, '.env')))
         values.update(read_env(os.path.join(folder, 'ports.env')))
     values.update({k: v for k, v in os.environ.items()
-                   if k in values or k == 'KDEV_PLEX' or k.startswith(('KODI_', 'JELLYFIN_', 'ADDON_', 'PLEX_'))})
+                   if k in values or k.startswith(('KDEV_PLEX', 'KODI_', 'JELLYFIN_', 'ADDON_', 'PLEX_'))})
     values['KDEV_DATA'] = DATA
     values.setdefault('PLEX_PORT', str(PLEX_PORT + 10 * int(values.get('KDEV_SLOT') or 0)))
     return values
@@ -202,9 +203,11 @@ def die(message):
 # --- docker -----------------------------------------------------------------
 
 def compose_files():
-    """compose.yaml and compose.override.yaml, plus instances/NAME/compose.yaml for an
-    instance, e.g. to mount another checkout of an add-on or skin."""
+    """compose.yaml (with KDEV_PLEX=1 also compose.plex.yaml) and compose.override.yaml, plus
+    instances/NAME/compose.yaml for an instance, e.g. to mount another checkout of an add-on or skin."""
     files = ['compose.yaml']
+    if plex_enabled():
+        files.append('compose.plex.yaml')  # the fault proxy in front of Plex too
     if os.path.exists(os.path.join(ROOT, 'compose.override.yaml')):
         files.append('compose.override.yaml')
     if INSTANCE and os.path.exists(os.path.join(INSTANCES, INSTANCE, 'compose.yaml')):
@@ -776,7 +779,7 @@ def seed_plex(args):
                 shown = time.time()
         print('kdev: Plex scan done in {:.0f} s'.format(time.time() - start))
     identity = plex_ok('GET', '/identity')
-    return {'internal': PLEX_INTERNAL_URL, 'external': plex_url(''),
+    return {'internal': PLEX_INTERNAL_URL, 'faultproxy': PLEX_FAULTPROXY_URL, 'external': plex_url(''),
             'machine_identifier': identity['machineIdentifier'], 'name': plex_ok('GET', '/').get('friendlyName'),
             'version': identity.get('version'), 'libraries': sections,
             'movies': expected[0], 'episodes': expected[1]}

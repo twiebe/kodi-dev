@@ -255,7 +255,8 @@ To wait for a delayed request before acting, poll the log:
 `until ./kdev fault show | grep -q DELAY; do sleep 0.5; done`.
 
 To route an add-on through it, set its server address to
-`http://faultproxy:8096` (from the host: `http://localhost:8097`).
+`http://faultproxy:8096` (from the host: `http://localhost:8097`). For Plex
+(`KDEV_PLEX=1`): `http://faultproxy:32400`, no host port, see [Plex](#plex).
 
 Watch Kodi live with a VNC client on `localhost:5900` (no password) of the
 machine running Docker.
@@ -344,6 +345,12 @@ KDEV_PLEX=1
   is a copy of one 2 s clip (6 KB; Plex takes hard links to one file for a
   single item) and a hard-linked poster. Plex scans about 15 items a second.
 - `seed.json` has `plex`: address, machine identifier, library keys, counts.
+- The fault proxy also listens in front of Plex, on `http://faultproxy:32400`
+  (`compose.plex.yaml`, added only with `KDEV_PLEX=1`). It sends Plex's own
+  host name as `Host`. Rules are the same as for Jellyfin, in the same file,
+  and `kdev fault show` prints Plex hits with `PLEX` in front, e.g.
+  `./kdev fault add '/library/sections/\d+/all.*X-Plex-Container-Start=200' --times 1`.
+  `KDEV_PLEX_FAULTPROXY=1` makes the PKC profile use that address.
 - Plex does not fetch artwork from private addresses (error -42): test images
   must be local files next to the media.
 - The pool does not include Plex: workers never start one.
