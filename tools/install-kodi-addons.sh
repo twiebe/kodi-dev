@@ -1,6 +1,7 @@
 #!/bin/bash
-# Installs add-on zips into the Flatpak Kodi, then starts Kodi. A running Kodi is asked to quit
-# first; add-on settings (addon_data) stay untouched.
+# Installs add-on zips into the Kodi of this machine, then starts Kodi: the Flatpak Kodi on Linux,
+# Kodi.app on a Mac (/Applications, else ~/Applications; KODI_APP=/path/Kodi.app for another one).
+# A running Kodi is asked to quit first; add-on settings (addon_data) stay untouched.
 #
 #   ./install-kodi-addons.sh                 the newest zip in the current directory of the Nightcity
 #                                            skin, the Confuse skin, TMDb Helper and Jellyfin. Newest
@@ -22,20 +23,41 @@
 #
 # Kodi registers an add-on it finds on disk as disabled, so every add-on installed here is enabled
 # in Kodi's add-on database as well.
+#
+# Bash 3.2 as macOS has it: no associative arrays, no ${x,,}, no "${a[@]}" of an empty array.
 set -euo pipefail
 
-APP=tv.kodi.Kodi
-DATA="$HOME/.var/app/$APP/data"
+if [ "$(uname -s)" = Darwin ]; then
+    MAC=1
+    if [ -z "${KODI_APP:-}" ]; then
+        KODI_APP=/Applications/Kodi.app
+        [ -d "$KODI_APP" ] || [ ! -d "$HOME/Applications/Kodi.app" ] || KODI_APP=$HOME/Applications/Kodi.app
+    fi
+    DATA="$HOME/Library/Application Support/Kodi"
+else
+    MAC=
+    APP=tv.kodi.Kodi
+    DATA="$HOME/.var/app/$APP/data"
+fi
 ADDONS="$DATA/addons"
 
 kodi_running() {
-    flatpak ps --columns=application | grep -qx "$APP"
+    if [ -n "$MAC" ]; then
+        pgrep -x Kodi >/dev/null
+    else
+        flatpak ps --columns=application | grep -qx "$APP"
+    fi
 }
 
 stop_kodi() {
     kodi_running || return 0
     echo "Stopping Kodi..."
-    pkill -TERM -x kodi.bin || true  # it saves its settings on TERM; flatpak kill would not let it
+    if [ -n "$MAC" ]; then
+        # as Cmd-Q: Kodi saves its settings
+        osascript -e 'tell application "Kodi" to quit' >/dev/null 2>&1 || pkill -TERM -x Kodi || true
+    else
+        pkill -TERM -x kodi.bin || true  # it saves its settings on TERM; flatpak kill would not let it
+    fi
     for _ in $(seq 1 40); do
         kodi_running || return 0
         sleep 0.5
@@ -47,15 +69,30 @@ stop_kodi() {
 install_addon() {
     local id=$1 zip=$2 tmp
     tmp=$(mktemp -d "$DATA/.install.XXXXXX")
-    trap 'rm -rf "$tmp"' RETURN
     python3 -m zipfile -e "$zip" "$tmp"
     if [ ! -f "$tmp/$id/addon.xml" ]; then
+        rm -rf "$tmp"
         echo "$zip has no $id/addon.xml, $id stays as it was." >&2
         return 1
     fi
     rm -rf "${ADDONS:?}/$id"  # all of it: files a new version no longer has must go too
     mv "$tmp/$id" "$ADDONS/$id"
+    rm -rf "$tmp"
     echo "Installed $zip"
+}
+
+# the add-ons to install: ids and their zips side by side (bash 3.2 has no associative arrays)
+ids=()
+files=()
+zip_of() {
+    local i
+    for ((i = 0; i < ${#ids[@]}; i++)); do
+        [ "${ids[$i]}" != "$1" ] || { echo "${files[$i]}"; return 0; }
+    done
+}
+add_zip() {
+    ids+=("$1")
+    files+=("$2")
 }
 
 # the add-on id of a zip: the top folder that holds addon.xml
@@ -95,7 +132,7 @@ case $skin in
 esac
 # de -> resource.language.de_de; en is en_gb, the short codes whose country differs are spelled out
 lang=${lang#resource.language.}
-lang=${lang,,}
+lang=$(printf %s "$lang" | tr "[:upper:]" "[:lower:]")
 case $lang in
     '') ;;
     en) lang=en_gb ;;
@@ -188,9 +225,21 @@ PY
 }
 
 # the newest zip of a language for the installed Kodi from mirrors.kodi.tv, into a folder
+# the major version of the installed Kodi, empty when it is not known
+kodi_major() {
+    if [ -n "$MAC" ]; then
+        python3 - "$KODI_APP/Contents/Info.plist" <<'PY' 2>/dev/null || true
+import plistlib, sys
+print(plistlib.load(open(sys.argv[1], 'rb')).get('CFBundleShortVersionString', '').split('.')[0])
+PY
+    else
+        flatpak info "$APP" 2>/dev/null | sed -n 's/^ *Version: *\([0-9]*\).*/\1/p' | head -n 1
+    fi
+}
+
 download_language() {
     local id=$1 dir=$2 major name
-    major=$(flatpak info "$APP" 2>/dev/null | sed -n 's/^ *Version: *\([0-9]*\).*/\1/p' | head -n 1)
+    major=$(kodi_major)
     case $major in
         19) name=matrix ;; 20) name=nexus ;; 22) name=piers ;;
         *) name=omega ;;
@@ -212,7 +261,11 @@ print(path)
 PY
 }
 
-declare -A newest=()
+if [ -n "$MAC" ] && [ ! -d "$KODI_APP" ]; then
+    echo "No Kodi.app in /Applications or ~/Applications (KODI_APP=/path/Kodi.app for another), nothing was changed." >&2
+    exit 1
+fi
+
 if [ $# -gt 0 ]; then
     # only the zips given; all are checked before Kodi is stopped
     for zip in "$@"; do
@@ -221,22 +274,22 @@ if [ $# -gt 0 ]; then
             exit 1
         fi
         id=$(zip_id "$zip") || { echo "Nothing was changed." >&2; exit 1; }
-        if [ -n "${newest[$id]:-}" ]; then
-            echo "$id is given twice (${newest[$id]} and $zip), nothing was changed." >&2
+        if [ -n "$(zip_of "$id")" ]; then
+            echo "$id is given twice ($(zip_of "$id") and $zip), nothing was changed." >&2
             exit 1
         fi
-        newest[$id]=$zip
+        add_zip "$id" "$zip"
     done
 else
     for id in skin.nightcity skin.confuse plugin.video.themoviedb.helper plugin.video.jellyfin; do
         zip=$(ls -t -- "$id"-*.zip 2>/dev/null | head -n 1 || true)
         if [ -n "$zip" ]; then
-            newest[$id]=$zip
+            add_zip "$id" "$zip"
         else
             echo "No $id-*.zip here, $id stays as it was."
         fi
     done
-    if [ ${#newest[@]} -eq 0 ]; then
+    if [ ${#ids[@]} -eq 0 ]; then
         echo "Nothing to install in $PWD." >&2
         exit 1
     fi
@@ -244,25 +297,26 @@ fi
 
 # a language that is neither installed nor among the zips is downloaded, before Kodi is stopped;
 # English comes with Kodi
-if [ -n "$lang" ] && [ "$lang" != resource.language.en_gb ] && [ -z "${newest[$lang]:-}" ] && [ ! -f "$ADDONS/$lang/addon.xml" ]; then
+if [ -n "$lang" ] && [ "$lang" != resource.language.en_gb ] && [ -z "$(zip_of "$lang")" ] && [ ! -f "$ADDONS/$lang/addon.xml" ]; then
     langdir=$(mktemp -d)
     trap 'rm -rf "$langdir"' EXIT
     echo "Downloading $lang..."
-    newest[$lang]=$(download_language "$lang" "$langdir") || { echo "$lang could not be downloaded, nothing was changed." >&2; exit 1; }
+    zip=$(download_language "$lang" "$langdir") || { echo "$lang could not be downloaded, nothing was changed." >&2; exit 1; }
+    add_zip "$lang" "$zip"
 fi
 
 # Estuary comes with Kodi, it is not in the add-on folder
-if [ -n "$skin" ] && [ "$skin" != skin.estuary ] && [ -z "${newest[$skin]:-}" ] && [ ! -f "$ADDONS/$skin/addon.xml" ]; then
+if [ -n "$skin" ] && [ "$skin" != skin.estuary ] && [ -z "$(zip_of "$skin")" ] && [ ! -f "$ADDONS/$skin/addon.xml" ]; then
     echo "$skin is neither installed nor among the zips, nothing was changed." >&2
     exit 1
 fi
 
 stop_kodi
 mkdir -p "$ADDONS"
-for id in "${!newest[@]}"; do
-    install_addon "$id" "${newest[$id]}"
+for ((i = 0; i < ${#ids[@]}; i++)); do
+    install_addon "${ids[$i]}" "${files[$i]}"
 done
-enable_addons "${!newest[@]}"
+enable_addons "${ids[@]}"
 [ -z "$lang" ] || [ "$lang" = resource.language.en_gb ] || enable_addons "$lang"
 if [ -n "$skin" ]; then
     set_setting lookandfeel.skin "$skin"
@@ -279,4 +333,7 @@ if [ -n "$lang" ]; then
     tmdbhelper_language "${lang#resource.language.}"
 fi
 
+if [ -n "$MAC" ]; then
+    exec open -a "$KODI_APP"
+fi
 exec flatpak run "$APP"

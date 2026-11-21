@@ -1,13 +1,19 @@
-"""tools/install-kodi-addons.sh against a fake Flatpak home: a stub flatpak, made-up add-on zips, an
-add-on database with Kodi's table. No network and no Kodi: python3 -m unittest discover tests"""
+"""tools/install-kodi-addons.sh against a fake Flatpak home and a fake Mac home: stubs of flatpak,
+uname, open and osascript, made-up add-on zips, an add-on database with Kodi's table. No network
+and no Kodi: python3 -m unittest discover tests. INSTALL_TEST_BASH=/path/bash runs the script with
+another bash (3.2, as macOS has it)."""
 import os
 import pathlib
+import plistlib
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
+
+BASH = os.environ.get('INSTALL_TEST_BASH', 'bash')
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'tools' / 'install-kodi-addons.sh'
@@ -28,15 +34,27 @@ def make_zip(folder, addon_id, version):
 
 
 class InstallScript(unittest.TestCase):
+    """The Flatpak Kodi of Linux."""
+    started = 'STARTED tv.kodi.Kodi'
+
+    def data_folder(self):
+        return self.home / '.var' / 'app' / 'tv.kodi.Kodi' / 'data'
+
+    def stubs(self):
+        self.stub('flatpak', FLATPAK)
+
+    def stub(self, name, text):
+        (self.bin / name).write_text(text)
+        (self.bin / name).chmod(0o755)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = pathlib.Path(self.tmp.name)
         self.home, self.cwd, self.bin = base / 'home', base / 'zips', base / 'bin'
-        self.data = self.home / '.var' / 'app' / 'tv.kodi.Kodi' / 'data'
+        self.data = self.data_folder()
         for folder in (self.cwd, self.bin, self.data / 'addons', self.data / 'userdata' / 'Database'):
             folder.mkdir(parents=True)
-        (self.bin / 'flatpak').write_text(FLATPAK)
-        (self.bin / 'flatpak').chmod(0o755)
+        self.stubs()
         self.db = self.data / 'userdata' / 'Database' / 'Addons33.db'
         con = sqlite3.connect(self.db)
         con.execute('CREATE TABLE installed (id INTEGER PRIMARY KEY, addonID TEXT UNIQUE, enabled BOOLEAN, '
@@ -51,7 +69,7 @@ class InstallScript(unittest.TestCase):
 
     def run_script(self, *args):
         env = dict(os.environ, HOME=str(self.home), PATH='{}:{}'.format(self.bin, os.environ['PATH']))
-        return subprocess.run(['bash', str(SCRIPT), *args], cwd=self.cwd, env=env, capture_output=True, text=True)
+        return subprocess.run([BASH, str(SCRIPT), *args], cwd=self.cwd, env=env, capture_output=True, text=True)
 
     def setting(self, key):
         path = self.data / 'userdata' / 'guisettings.xml'
@@ -77,7 +95,7 @@ class InstallScript(unittest.TestCase):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.version('skin.nightcity'), '0.2')
-        self.assertIn('STARTED tv.kodi.Kodi', result.stdout)
+        self.assertIn(self.started, result.stdout)
         self.assertEqual(self.enabled(), {'skin.confuse': 1, 'skin.nightcity': 1})
 
     def test_zips_given_install_only_those(self):
@@ -170,6 +188,44 @@ class InstallScript(unittest.TestCase):
             self.assertNotIn('STARTED', result.stdout, args)
         self.assertFalse((self.data / 'addons' / 'skin.confuse').exists())
         self.assertIsNone(self.setting('lookandfeel.skin'))
+
+
+class MacInstallScript(InstallScript):
+    """Kodi.app of a Mac: its data in ~/Library/Application Support/Kodi, started with open -a."""
+
+    def data_folder(self):
+        return self.home / 'Library' / 'Application Support' / 'Kodi'
+
+    def stubs(self):
+        self.app = self.home / 'Applications' / 'Kodi.app'
+        (self.app / 'Contents').mkdir(parents=True)
+        with open(self.app / 'Contents' / 'Info.plist', 'wb') as f:
+            plistlib.dump({'CFBundleShortVersionString': '21.2.0'}, f)
+        self.started = 'STARTED -a {}'.format(self.app)
+        self.stub('uname', '#!/bin/sh\necho Darwin\n')
+        self.stub('open', '#!/bin/sh\necho "STARTED $*"\n')
+        self.stub('osascript', '#!/bin/sh\nexit 0\n')
+        self.stub('pgrep', '#!/bin/sh\nexit 1\n')  # no Kodi runs
+
+    def test_kodi_app_in_the_home_applications(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.1')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('STARTED -a {}'.format(self.app), result.stdout)
+
+    def test_without_kodi_app_nothing_changes(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.1')
+        shutil.rmtree(self.app)
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('No Kodi.app', result.stderr)
+        self.assertFalse((self.data / 'addons' / 'skin.nightcity').exists())
+
+    def test_help_with_bsd_tools(self):
+        result = self.run_script('--help')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Kodi.app on a Mac', result.stdout)
+        self.assertNotIn('set -euo', result.stdout)
 
 
 if __name__ == '__main__':

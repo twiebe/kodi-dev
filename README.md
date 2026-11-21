@@ -342,10 +342,13 @@ To sign in by hand instead (VNC, or `kdev action`): server
 
 ## Installing on a desktop Kodi
 
-`tools/install-kodi-addons.sh` puts add-on zips into the Flatpak Kodi
-(`tv.kodi.Kodi`) of the machine it runs on, the real one, not a kdev
-instance, and starts Kodi. Run it in the folder with the zips (the build
-output, e.g. `/dist`):
+`tools/install-kodi-addons.sh` puts add-on zips into the Kodi of the machine
+it runs on, the real one, not a kdev instance, and starts Kodi: the Flatpak
+Kodi (`tv.kodi.Kodi`) on Linux, `Kodi.app` on a Mac (`/Applications`, else
+`~/Applications`, or `KODI_APP=/path/Kodi.app`; started with `open -a`). On
+a Mac it runs with the system's bash 3.2 and BSD tools, it needs `python3`
+(the Command Line Tools have it). Run it in the folder with the zips (the
+build output, e.g. `/dist`):
 
 ```
 tools/install-kodi-addons.sh                       # newest zip of each default add-on here
