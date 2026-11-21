@@ -1,6 +1,6 @@
 # Kodi comes from Debian. DEBIAN_SUITE picks the suite, KODI_VERSION is an apt
 # version glob within it (see .env.example for which suite has which version).
-ARG DEBIAN_SUITE=forky
+ARG DEBIAN_SUITE=trixie
 
 # The frame cap (swapcap.c), built against the same suite's libc
 FROM debian:${DEBIAN_SUITE}-slim AS swapcap
@@ -13,7 +13,7 @@ FROM debian:${DEBIAN_SUITE}-slim
 
 ARG UID=1000
 ARG GID=1000
-ARG KODI_VERSION=2:21.3*
+ARG KODI_VERSION=2:21.2*
 
 # Kodi 21 (Omega) from Debian, a virtual X display with software GL (mesa),
 # a VNC server to watch it, and tools for screenshots and builtin commands;

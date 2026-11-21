@@ -1,6 +1,6 @@
 # kodi-dev
 
-Isolated test environment for Kodi add-ons: Kodi 21.3 (Omega) and a Jellyfin
+Isolated test environment for Kodi add-ons: Kodi 21.2 (Omega) and a Jellyfin
 server in Docker, seeded with test media and users, driven from the command
 line with `./kdev`. Everything runs locally and binds to `127.0.0.1` only.
 
@@ -12,7 +12,7 @@ read the log, take screenshots and check the server state.
 
 | Service    | What it is                                                         | Port (127.0.0.1) |
 |------------|--------------------------------------------------------------------|------------------|
-| `kodi`     | Debian with Kodi `${KODI_VERSION}` (default 21.3), Xvfb + software GL, PulseAudio null sink | 8080 JSON-RPC, 5900 VNC |
+| `kodi`     | Debian with Kodi `${KODI_VERSION}` (default 21.2), Xvfb + software GL, PulseAudio null sink | 8080 JSON-RPC, 5900 VNC |
 | `jellyfin` | `jellyfin/jellyfin:${JELLYFIN_VERSION}` (default 12.3)              | 8096             |
 | `faultproxy` | Proxy in front of Jellyfin that fails selected requests (`kdev fault`) | 8097           |
 
@@ -30,15 +30,18 @@ read the log, take screenshots and check the server state.
 Kodi is installed from Debian packages, set in `.env`:
 
 ```sh
-KODI_DEBIAN_SUITE=forky     # 21.3 is in forky (testing), 21.2 in trixie (Debian 13)
-KODI_VERSION=2:21.3*        # apt version glob
+KODI_DEBIAN_SUITE=trixie    # 21.2 in trixie (Debian 13), 21.3 in forky (testing)
+KODI_VERSION=2:21.2*        # apt version glob
 ```
+
+trixie is the default: its Kodi runs Python 3.13 like CoreELEC; forky's Kodi
+runs Python 3.14 (since October 2026), which was less stable.
 
 `./kdev up` rebuilds the image after a change; each suite gets its own image
 tag, so switching back and forth does not rebuild every time. Only versions a
 Debian suite currently ships are available, and testing moves on: if a build
 fails with "version not found", check with
-`docker run --rm debian:forky-slim sh -c 'apt-get update -qq; apt-cache madison kodi'`.
+`docker run --rm debian:trixie-slim sh -c 'apt-get update -qq; apt-cache madison kodi'`.
 
 ## Setup
 
@@ -355,7 +358,10 @@ It quits a running Kodi first, enables what it installed in Kodi's add-on
 database (Kodi registers an add-on it finds on disk as disabled) and writes
 skin, language and fontset into `guisettings.xml`; TMDb Helper gets the
 same language for its lookups. `--help` lists it all.
-`tests/test_install_script.py` runs it against a fake home.
+`tests/test_install_script.py` runs it against a fake Linux and a fake Mac
+home; `INSTALL_TEST_BASH=/path/bash` runs it with another bash, e.g. 3.2 in
+`docker run --rm -v "$PWD":/w -w /w bash:3.2 sh -c 'apk add -q python3 &&
+INSTALL_TEST_BASH=/usr/local/bin/bash python3 -m unittest tests.test_install_script'`.
 
 ## Known quirks
 

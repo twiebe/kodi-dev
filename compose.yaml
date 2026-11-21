@@ -1,4 +1,4 @@
-# Isolated test environment: Kodi (default 21.3) + Jellyfin, both only on 127.0.0.1.
+# Isolated test environment: Kodi (default 21.2) + Jellyfin, both only on 127.0.0.1.
 # Configure the add-on under test in .env (see .env.example), drive it with ./kdev.
 name: kodi-dev
 
@@ -40,9 +40,9 @@ services:
       args:
         UID: ${UID:-1000}
         GID: ${GID:-1000}
-        DEBIAN_SUITE: ${KODI_DEBIAN_SUITE:-forky}
-        KODI_VERSION: ${KODI_VERSION:-2:21.3*}
-    image: kodi-dev/kodi:${KODI_DEBIAN_SUITE:-forky}
+        DEBIAN_SUITE: ${KODI_DEBIAN_SUITE:-trixie}
+        KODI_VERSION: ${KODI_VERSION:-2:21.2*}
+    image: kodi-dev/kodi:${KODI_DEBIAN_SUITE:-trixie}
     environment:
       KODI_RESOLUTION: ${KODI_RESOLUTION:-1280x720}
       # Software GL (llvmpipe) rasterizes on one thread per core by default, and nothing throttles
