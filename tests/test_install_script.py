@@ -88,15 +88,58 @@ class InstallScript(unittest.TestCase):
         return ET.parse(self.data / 'addons' / addon_id / 'addon.xml').getroot().get('version')
 
     def test_without_arguments_the_newest_zip_of_each_default_addon(self):
-        old = make_zip(self.cwd, 'skin.nightcity', '0.1')
+        make_zip(self.cwd, 'skin.nightcity', '0.1')
         make_zip(self.cwd, 'skin.nightcity', '0.2')
-        os.utime(old, (0, 0))
         make_zip(self.cwd, 'skin.confuse', '1.0')
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.version('skin.nightcity'), '0.2')
         self.assertIn(self.started, result.stdout)
         self.assertEqual(self.enabled(), {'skin.confuse': 1, 'skin.nightcity': 1})
+
+    def test_without_arguments_every_plugin_and_skin_its_newest_zip(self):
+        # the version decides, not the modification time: a release copied later than a newer beta
+        old = make_zip(self.cwd, 'plugin.video.jellycon', '1:1.0.2-5')
+        new = make_zip(self.cwd, 'plugin.video.jellycon', '1:1.0.2-6~beta1')
+        os.utime(old, (3000, 3000))
+        os.utime(new, (2000, 2000))
+        beta = make_zip(self.cwd, 'skin.nightcity', '0.4.93~beta4')
+        make_zip(self.cwd, 'skin.nightcity', '0.4.93')
+        os.utime(beta, (9000, 9000))
+        # the id comes from the zip, not its name
+        renamed = self.cwd / 'plugin.video.jellycon+py3.zip'
+        make_zip(self.cwd, 'plugin.video.jellycon', 'renamed').rename(renamed)
+        os.utime(renamed, (500, 500))
+        make_zip(self.cwd, 'plugin.video.plexkodiconnect', '3.12.6')
+        make_zip(self.cwd, 'script.module.other', '1.0')
+        (self.cwd / 'plugin.broken.zip').write_text('not a zip')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.version('plugin.video.jellycon'), '1:1.0.2-6~beta1')
+        self.assertEqual(self.version('skin.nightcity'), '0.4.93')
+        self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()),
+                         ['plugin.video.jellycon', 'plugin.video.plexkodiconnect', 'skin.nightcity'])
+        self.assertIn('plugin.broken.zip', result.stderr)
+
+    def test_versions_compare_as_kodi_does(self):
+        # epoch first, then ~ below the release, revisions numerically
+        for older, newer in (('3.12.6', '1:3.12.6-1~beta1'), ('1:2.2.0-11~beta4', '1:2.2.0-11'),
+                             ('1:2.2.0-9', '1:2.2.0-10'), ('0.4.9', '0.4.10'), ('6.22.6-1', '6.22.6-2')):
+            for zip in self.cwd.glob('*.zip'):
+                zip.unlink()
+            a = make_zip(self.cwd, 'plugin.video.x', older)
+            b = make_zip(self.cwd, 'plugin.video.x', newer)
+            os.utime(a, (2000, 2000))
+            os.utime(b, (1000, 1000))
+            result = self.run_script()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.version('plugin.video.x'), newer, older)
+
+    def test_without_zips_here_nothing_changes(self):
+        make_zip(self.cwd, 'script.module.other', '1.0')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn('STARTED', result.stdout)
 
     def test_zips_given_install_only_those(self):
         make_zip(self.cwd, 'skin.nightcity', '0.1')

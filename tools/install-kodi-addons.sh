@@ -3,9 +3,12 @@
 # Kodi.app on a Mac (/Applications, else ~/Applications; KODI_APP=/path/Kodi.app for another one).
 # A running Kodi is asked to quit first; add-on settings (addon_data) stay untouched.
 #
-#   ./install-kodi-addons.sh                 the newest zip in the current directory of the Nightcity
-#                                            skin, the Confuse skin, TMDb Helper and Jellyfin. Newest
-#                                            means the latest modification time.
+#   ./install-kodi-addons.sh                 every plugin and skin with a zip in the current directory
+#                                            (plugin.*.zip, skin.*.zip), each from its newest zip: the
+#                                            highest version in its addon.xml, compared as Kodi does
+#                                            (1:2.2.0-13 above 3.0, 0.4.93~beta4 below 0.4.93), the
+#                                            latest modification time among equal ones. Id and version
+#                                            come from the zip, not its name.
 #   ./install-kodi-addons.sh A.zip [B.zip]   only these zips, any add-on: its id is the folder in the
 #                                            zip that holds addon.xml.
 #   --skin NAME                              also switch Kodi to this skin, with either of the above:
@@ -107,6 +110,80 @@ ids = sorted({n.split('/')[0] for n in names if n.count('/') == 1 and n.endswith
 if len(ids) != 1:
     sys.exit(f'{sys.argv[1]}: no single add-on folder with addon.xml in it')
 print(ids[0])
+PY
+}
+
+# the newest zip of each plugin and skin among the zips given, as "id<tab>zip" lines
+newest_zips() {
+    python3 - "$@" <<'PY'
+import os, re, sys, zipfile, xml.etree.ElementTree as ET
+
+def component(a, b):
+    # CAddonVersion::CompareComponent of Kodi (xbmc/addons/AddonVersion.cpp): Debian style,
+    # ~ sorts before anything, even the end
+    i = j = 0
+    while i < len(a) and j < len(b):
+        while i < len(a) and j < len(b) and not a[i].isdigit() and not b[j].isdigit():
+            if a[i] != b[j]:
+                if a[i] == '~':
+                    return -1
+                if b[j] == '~':
+                    return 1
+                return -1 if a[i] < b[j] else 1
+            i += 1
+            j += 1
+        if i < len(a) and j < len(b) and (not a[i].isdigit() or not b[j].isdigit()):
+            if a[i] == '~':
+                return -1
+            if b[j] == '~':
+                return 1
+            return -1 if a[i].isdigit() else 1
+        na = re.match(r'\d*', a[i:]).group()
+        nb = re.match(r'\d*', b[j:]).group()
+        if int(na or 0) != int(nb or 0):
+            return -1 if int(na or 0) < int(nb or 0) else 1
+        i += len(na)
+        j += len(nb)
+    if i >= len(a) and j >= len(b):
+        return 0
+    if i < len(a):
+        return -1 if a[i] == '~' else 1
+    return 1 if b[j] == '~' else -1
+
+def parts(version):
+    epoch, _, rest = version.rpartition(':') if ':' in version else ('0', '', version)
+    upstream, _, revision = rest.partition('-')
+    return int(epoch or 0), upstream, revision
+
+def compare(a, b):
+    (ea, ua, ra), (eb, ub, rb) = parts(a), parts(b)
+    if ea != eb:
+        return -1 if ea < eb else 1
+    return component(ua, ub) or component(ra, rb)
+
+best = {}
+for path in sys.argv[1:]:
+    try:
+        z = zipfile.ZipFile(path)
+        names = [n for n in z.namelist() if n.count('/') == 1 and n.endswith('/addon.xml')]
+        if len(names) != 1:
+            raise ValueError('no single add-on folder with addon.xml in it')
+        root = ET.fromstring(z.read(names[0]))
+    except (OSError, zipfile.BadZipFile, ValueError, ET.ParseError) as e:
+        print(f'{path} is skipped: {e}', file=sys.stderr)
+        continue
+    addon, version = names[0].split('/')[0], root.get('version', '0')
+    if not addon.startswith(('plugin.', 'skin.')):
+        continue
+    key = (version, os.path.getmtime(path))
+    if addon in best:
+        old = best[addon][0]
+        order = compare(version, old[0]) or (key[1] > old[1]) - (key[1] < old[1])
+        if order <= 0:
+            continue
+    best[addon] = (key, path)
+for addon in sorted(best):
+    print(f'{addon}\t{best[addon][1]}')
 PY
 }
 
@@ -281,14 +358,14 @@ if [ $# -gt 0 ]; then
         add_zip "$id" "$zip"
     done
 else
-    for id in skin.nightcity skin.confuse plugin.video.themoviedb.helper plugin.video.jellyfin; do
-        zip=$(ls -t -- "$id"-*.zip 2>/dev/null | head -n 1 || true)
-        if [ -n "$zip" ]; then
+    shopt -s nullglob
+    candidates=(plugin.*.zip skin.*.zip)
+    shopt -u nullglob
+    if [ ${#candidates[@]} -gt 0 ]; then
+        while IFS="$(printf '\t')" read -r id zip; do
             add_zip "$id" "$zip"
-        else
-            echo "No $id-*.zip here, $id stays as it was."
-        fi
-    done
+        done < <(newest_zips "${candidates[@]}")
+    fi
     if [ ${#ids[@]} -eq 0 ]; then
         echo "Nothing to install in $PWD." >&2
         exit 1

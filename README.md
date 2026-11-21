@@ -351,7 +351,7 @@ a Mac it runs with the system's bash 3.2 and BSD tools, it needs `python3`
 build output, e.g. `/dist`):
 
 ```
-tools/install-kodi-addons.sh                       # newest zip of each default add-on here
+tools/install-kodi-addons.sh                       # every plugin.*.zip and skin.*.zip here, the highest version of each
 tools/install-kodi-addons.sh A.zip B.zip           # only these
 tools/install-kodi-addons.sh --skin confuse        # and switch the skin
 tools/install-kodi-addons.sh --lang ja             # and the language (downloaded if missing)
