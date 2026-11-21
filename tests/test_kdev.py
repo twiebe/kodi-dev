@@ -222,5 +222,107 @@ class JellyfinProfile(unittest.TestCase):
         self.assertFalse(done({'Whitelist': ['u3'], 'Libraries': []}, ['u3', 's4']))
 
 
+class Plex(unittest.TestCase):
+    """KDEV_PLEX=1 adds Plex; without it compose and the seed stay as they were."""
+
+    def compose_args(self, values, *args):
+        with mock.patch.object(kdev, 'env', return_value=values), \
+                mock.patch.object(kdev, 'pool_workers', return_value=[]), \
+                mock.patch.object(kdev.subprocess, 'run') as run:
+            run.return_value.returncode = 0
+            kdev.compose(*args)
+        return run.call_args[0][0]
+
+    def test_off_by_default(self):
+        cmd = self.compose_args({}, 'up', '-d', '--build')
+        self.assertNotIn('--profile', cmd)
+
+    def test_on_with_kdev_plex(self):
+        cmd = self.compose_args({'KDEV_PLEX': '1'}, 'up', '-d')
+        self.assertEqual(cmd[cmd.index('--profile') + 1], 'plex')
+        self.assertLess(cmd.index('--profile'), cmd.index('up'))
+
+    def test_down_stops_plex_too(self):
+        self.assertIn('--profile', self.compose_args({}, 'down'))
+
+    def test_never_on_pool_workers(self):
+        with mock.patch.object(kdev, 'INSTANCE', 'pool-0'), \
+                mock.patch.object(kdev, 'pool_workers', return_value=['pool-0']), \
+                mock.patch.object(kdev, 'env', return_value={'KDEV_PLEX': '1'}):
+            self.assertFalse(kdev.plex_enabled())
+
+    def test_port_per_slot(self):
+        with mock.patch.object(kdev, 'read_env', side_effect=[{}, {}, {'KDEV_SLOT': '3'}]), \
+                mock.patch.object(kdev, 'INSTANCE', 'x'), mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(kdev.env()['PLEX_PORT'], '32430')
+
+    def test_seeded_movies_without_the_year(self):
+        media = dict(kdev.plex_base_media())
+        self.assertEqual(media['movies/Kdev Alpha (2001)/Kdev Alpha (2001).mkv'], 'movies/Kdev Alpha/Kdev Alpha.mkv')
+        self.assertEqual(media['shows/Kdev Show/Season 01/Kdev Show S01E01.mkv'],
+                         'shows/Kdev Show/Season 01/Kdev Show S01E01.mkv')
+
+    def test_synthetic_library(self):
+        self.assertEqual(kdev.synthetic_movies(2), ['Kdev Movie 00001', 'Kdev Movie 00002'])
+        shows = kdev.synthetic_shows(2, 2, 3)
+        self.assertEqual(sorted(shows), ['Kdev Series 0001', 'Kdev Series 0002'])
+        self.assertEqual(len(shows['Kdev Series 0002']), 6)
+        self.assertEqual(shows['Kdev Series 0001'][-1], 'Season 02/Kdev Series 0001 - S02E03.mkv')
+
+    def test_exactly_as_many_as_asked_for(self):
+        self.assertEqual(kdev.folders_to_change(['a', 'b', 'c'], ['b', 'c', 'd']), (['d'], ['a']))
+
+
+class PlexKodiConnectProfile(unittest.TestCase):
+    """profiles/plugin.video.plexkodiconnect.py: PKC connected without its setup wizard."""
+
+    profile = kdev.load_profile('plugin.video.plexkodiconnect')
+    plex = {'internal': 'http://plex:32400', 'name': 'kdev-plex', 'machine_identifier': 'abc'}
+
+    def test_server_and_setup_done(self):
+        values = self.profile.settings(self.plex)
+        self.assertEqual((values['ipaddress'], values['port'], values['https']), ('plex', '32400', 'false'))
+        self.assertEqual(values['plex_machineIdentifier'], 'abc')
+        # no library choice dialog for this server, no install questions, no plex.tv
+        self.assertEqual(values['sections_asked_for_machine_identifier'], 'abc')
+        self.assertEqual(values['InstallQuestionsAnswered'], 'true')
+        self.assertEqual(values['myplexlogin'], 'false')
+        self.assertTrue(values['username'])
+        # it would set a password on Kodi's web server
+        self.assertEqual(values['enableTextureCache'], 'false')
+
+    def test_masterlock_sources_once(self):
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring('<sources><video><default pathversion="1"/></video></sources>')
+        self.assertTrue(self.profile.add_masterlock_sources(root))
+        paths = [p.text for p in root.iter('path')]
+        self.assertEqual(sorted(paths), ['nfs://', 'nfs://', 'plugin://', 'plugin://', 'smb://', 'smb://'])
+        self.assertFalse(self.profile.add_masterlock_sources(root))
+
+    def test_advanced_setting(self):
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring('<advancedsettings><loglevel>1</loglevel></advancedsettings>')
+        self.assertTrue(self.profile.set_advanced(root, 'videolibrary/cleanonupdate', 'false'))
+        self.assertEqual(root.find('videolibrary/cleanonupdate').text, 'false')
+        self.assertFalse(self.profile.set_advanced(root, 'videolibrary/cleanonupdate', 'false'))
+
+    def test_sync_time_from_the_log(self):
+        line = '2026-11-21 16:00:{:06.3f} T:9 info <general>: PLEX.sync: {}'.format
+        state = self.profile.sync_state
+        self.assertEqual(state([line(1, 'Initial start-up full sync starting')]), (None, None))
+        done = state([line(1, 'Initial start-up full sync starting'), line(13.5, 'Initial start-up full sync successful')])
+        self.assertEqual(done[0], 'done')
+        self.assertAlmostEqual(done[1], 12.5)
+        self.assertEqual(state([line(1, 'Doing initial sync on Kodi startup'),
+                                line(2, 'Startup sync has not yet been successful')]), ('failed', None))
+
+    def test_repository_zip(self):
+        index = ('<addons><addon id="metadata.themoviedb.org.python" version="3.2.2"><extension '
+                 'point="xbmc.addon.metadata"><path>metadata.themoviedb.org.python/m-3.2.2.zip</path>'
+                 '</extension></addon></addons>')
+        self.assertEqual(self.profile.repo_zip(index, 'metadata.themoviedb.org.python'),
+                         ('3.2.2', 'metadata.themoviedb.org.python/m-3.2.2.zip'))
+
+
 if __name__ == '__main__':
     unittest.main()

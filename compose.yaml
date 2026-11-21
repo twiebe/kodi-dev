@@ -34,6 +34,35 @@ services:
       - jellyfin
     restart: unless-stopped
 
+  # Plex Media Server for PlexKodiConnect, only with KDEV_PLEX=1 (kdev adds the profile).
+  # Not claimed, no plex.tv account: the networks below may use it without a token. Without
+  # a token Plex only answers requests to an IP address or its own host name (DNS rebinding
+  # protection), so add-ons use http://kdev-plex:32400, not the service name.
+  plex:
+    image: plexinc/pms-docker:${PLEX_VERSION:-1.43.5.11079-b3b13e506}
+    profiles: [plex]
+    hostname: kdev-plex
+    networks:
+      default:
+        aliases: [kdev-plex]
+    environment:
+      PLEX_UID: ${UID:-1000}
+      PLEX_GID: ${GID:-1000}
+      TZ: UTC
+      ALLOWED_NETWORKS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1/32
+    volumes:
+      - ${KDEV_DATA:-./data}/plex/config:/config
+      - ${KDEV_DATA:-./data}/plex/transcode:/transcode
+      - ${KDEV_DATA:-./data}/plex/media:/media:ro
+    ports:
+      - "127.0.0.1:${PLEX_PORT:-32400}:32400"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:32400/identity"]
+      interval: 2s
+      timeout: 5s
+      retries: 90
+    restart: unless-stopped
+
   kodi:
     build:
       context: ./kodi

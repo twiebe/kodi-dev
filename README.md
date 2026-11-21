@@ -15,6 +15,7 @@ read the log, take screenshots and check the server state.
 | `kodi`     | Debian with Kodi `${KODI_VERSION}` (default 21.2), Xvfb + software GL, PulseAudio null sink | 8080 JSON-RPC, 5900 VNC |
 | `jellyfin` | `jellyfin/jellyfin:${JELLYFIN_VERSION}` (default 12.3)              | 8096             |
 | `faultproxy` | Proxy in front of Jellyfin that fails selected requests (`kdev fault`) | 8097           |
+| `plex`     | Optional: `plexinc/pms-docker:${PLEX_VERSION}` (default 1.43.5), only with `KDEV_PLEX=1`, see [Plex](#plex) | 32400 |
 
 - The add-on under test is bind-mounted into Kodi's add-ons folder, so code
   changes are live. Python service code needs `./kdev restart`.
@@ -118,6 +119,7 @@ one) syncs the seeded libraries the add-on does not sync yet.
 ./kdev userdata tester 'Kdev Alpha'                    # played state + resume position
 ./kdev user tester [enable|disable]                    # e.g. to provoke 401s
 ./kdev jf GET /Users                                   # any API call with the admin key
+./kdev plex GET /library/sections                      # Plex API call (KDEV_PLEX=1)
 
 # Fault injection (add-on must use http://faultproxy:8096 as server address)
 ./kdev fault add 'IncludeItemTypes=Movie' --times 1    # answer with 500 once
@@ -304,6 +306,66 @@ To sign in by hand instead (VNC, or `kdev action`): server
   several ids go as `id=<id>%2C<id>`.
 - Unit tests and linters run outside Docker: `pip install pytest black flake8`
   into a venv, then `pytest`, `black --check .`, `flake8` in the checkout.
+
+## Plex
+
+A Plex Media Server for PlexKodiConnect (PKC), off unless asked for: without
+`KDEV_PLEX=1` there is no Plex container, no image download and nothing waits
+for it. With it (in `.env`, an instance's `.env` or the environment), `kdev up`
+starts the `plex` service too (compose profile `plex`) and waits for it; Kodi
+does not depend on it. `kdev down` always stops it.
+
+```sh
+# instances/plex/.env (or .env)
+ADDON_DIR=/workspaces/plexkodiconnect
+ADDON_ID=plugin.video.plexkodiconnect
+KDEV_PLEX=1
+
+./kdev -i plex up
+./kdev -i plex seed                                    # Plex libraries, PKC profile, waits for PKC's sync
+./kdev -i plex seed --plex-movies 5000 --plex-shows 50 --plex-seasons 2 --plex-episodes 10
+./kdev -i plex plex GET /library/sections              # any Plex API call
+```
+
+- The server is not claimed and has no plex.tv account. The Docker networks may
+  use it without a token (`ALLOWED_NETWORKS`), but only under an IP address or
+  its own host name: add-ons use `http://kdev-plex:32400` (Plex answers 401 for
+  `plex:32400`, DNS rebinding protection). From the host: port `PLEX_PORT`
+  (32400, instance k: 32400+10k). Its data is in `data/plex/`.
+- `kdev seed` creates the libraries `Movies` and `TV Shows` (agent "Personal
+  Media", no internet lookups: titles from the file names, posters from
+  `poster.jpg`; movies are of subtype `clip`), turns off Plex's background
+  analysis, scans and waits until Plex has every file. Plex has its own media
+  folder, `data/plex/media/`: Kdev Alpha, Kdev Beta and Kdev Show as hard links
+  to the Jellyfin media, plus the synthetic library.
+- `--plex-movies N` and `--plex-shows N` (with `--plex-seasons`, default 1, and
+  `--plex-episodes` per season, default 10) make the synthetic library exactly
+  that size, more items are deleted; without them it stays as it is. Every item
+  is a copy of one 2 s clip (6 KB; Plex takes hard links to one file for a
+  single item) and a hard-linked poster. Plex scans about 15 items a second.
+- `seed.json` has `plex`: address, machine identifier, library keys, counts.
+- Plex does not fetch artwork from private addresses (error -42): test images
+  must be local files next to the media.
+- The pool does not include Plex: workers never start one.
+
+### PlexKodiConnect (plugin.video.plexkodiconnect)
+
+`profiles/plugin.video.plexkodiconnect.py` connects PKC without its setup
+wizard: server `kdev-plex:32400` with name and machine identifier, a user name
+and no token (no plex.tv sign-in), install questions answered (add-on paths,
+no music, no FanArtTV), the library choice made for this server (all
+libraries), a device id (PKC asks for a Kodi restart when it makes one), and
+what PKC's setup would otherwise add and restart Kodi for (the "Masterlock"
+sources in `sources.xml`, `cleanonupdate` off in `advancedsettings.xml`). It
+also installs PKC's helper add-ons (`plugin.video.plexkodiconnect.movies`,
+`.tvshows`, from PKC's GitHub repository, they are not in Kodi's) and TMDb's
+movie scraper 3.x from the Kodi repository (Debian's Kodi ships 1.3.1, which
+PKC refuses). Once Kodi runs, `started()` waits for PKC's sync at Kodi start
+and prints how long it took (from `kodi.log`) and how many movies and episodes
+PKC put into `MyVideos*.db`.
+
+Artwork caching (`enableTextureCache`) stays off: PKC would set a password on
+Kodi's web server, and kdev's JSON-RPC calls have none.
 
 ## Testing tips
 
