@@ -95,8 +95,11 @@ def pipe(source, target):
 
 
 def set_host(headers, host):
-    """HEADERS with the Host header replaced by HOST."""
-    return [line for line in headers if not line.lower().startswith('host:')] + ['Host: ' + host]
+    """HEADERS with the Host header replaced by HOST, and an Origin header
+    (WebSocket clients send one) by HOST's: Plex checks both."""
+    origin = any(line.lower().startswith('origin:') for line in headers)
+    headers = [line for line in headers if not line.lower().startswith(('host:', 'origin:'))]
+    return headers + ['Host: ' + host] + (['Origin: http://' + host] if origin else [])
 
 
 class Handler(socketserver.BaseRequestHandler):

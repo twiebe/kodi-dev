@@ -346,3 +346,16 @@ class PlexKodiConnectProfile(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FaultproxyHostTest(unittest.TestCase):
+    def test_host_and_origin_are_the_upstreams(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'faultproxy', os.path.join(os.path.dirname(__file__), '..', 'faultproxy', 'faultproxy.py'))
+        proxy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(proxy)
+        headers = proxy.set_host(['Host: faultproxy:32400', 'Origin: http://faultproxy:32400', 'Upgrade: websocket'],
+                                 'kdev-plex:32400')
+        self.assertEqual(headers, ['Upgrade: websocket', 'Host: kdev-plex:32400', 'Origin: http://kdev-plex:32400'])
+        self.assertEqual(proxy.set_host(['Host: faultproxy:32400'], 'kdev-plex:32400'), ['Host: kdev-plex:32400'])
