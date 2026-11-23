@@ -48,10 +48,12 @@ RUN cd /usr/src/kodi-build \
     && install -d /usr/lib/python3/dist-packages/kodi \
     && install -m 644 /usr/src/kodi/tools/EventClients/lib/python/__init__.py \
         /usr/src/kodi/tools/EventClients/lib/python/xbmcclient.py /usr/lib/python3/dist-packages/kodi/ \
+    && install -m 755 /usr/src/kodi/tools/EventClients/Clients/KodiSend/kodi-send.py /usr/bin/kodi-send \
     && cd / && rm -rf /usr/src/kodi-build /usr/src/kodi
 
-# The runtime side, as in Dockerfile. kdev sends builtins with the event client module
-# (kodi.xbmcclient), copied above from the source as Debian's kodi-eventclients-common has it.
+# The runtime side, as in Dockerfile. kdev and the tests send builtins and buttons with the event
+# client (kodi.xbmcclient, kodi-send), copied above from the source as Debian's
+# kodi-eventclients-common and kodi-eventclients-kodi-send have them.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xvfb \
