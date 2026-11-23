@@ -1176,18 +1176,57 @@ def pool_template():
     return os.path.join(pool_data(), 'kodi-template')
 
 
+def seed_problems(seed):
+    """What a seed.json lacks of what kdev seed writes today and the tests read: the keys, the
+    libraries and a music album. An empty list when nothing is missing. A seed from an older
+    kdev had no libraries and no music, and its pool failed the tests that need them."""
+    problems = ['{}'.format(key) for key in ('admin', 'users', 'libraries', 'items') if key not in seed]
+    problems += ['admin.' + key for key in ('token', 'api_key') if key not in seed.get('admin', {})]
+    problems += ['libraries.' + name for name, _, _ in LIBRARIES if name not in seed.get('libraries', {})]
+    # the music of a seed varies with the kdev it came from: one album of it is enough
+    albums = [album for _, _, _, artist_albums in MUSIC for album, _, _ in artist_albums]
+    if not any(album in seed.get('items', {}) for album in albums):
+        problems.append('items (no music album)')
+    return problems
+
+
+def check_seed(folder, fix):
+    """Die when FOLDER's seed.json is missing or lacks something seed_problems names; FIX says
+    how to get a current one."""
+    path = os.path.join(folder, 'seed.json')
+    if not os.path.exists(path):
+        die('{} holds no seeded environment: {}'.format(folder, fix))
+    with open(path) as f:
+        problems = seed_problems(json.load(f))
+    if problems:
+        die('{} is from an older kdev seed, it lacks {}: {}'.format(path, ', '.join(problems[:6]) +
+                                                                     (', ...' if len(problems) > 6 else ''), fix))
+
+
+def pool_default_source():
+    """Where a pool copies its template from without --from. A pool of its own (KDEV_POOL=NAME)
+    takes the default pool's template when that is seeded: it is the environment the tests are
+    run on and was set up by hand beyond kdev seed (The Matrix with its cast, for one), while
+    data/ of the default environment may be an old seed. The default pool itself, or a pool
+    without one, takes data/."""
+    default = os.path.join(INSTANCES, 'pool', 'data')
+    if POOL != 'pool' and os.path.exists(os.path.join(default, 'seed.json')):
+        return default
+    return os.path.join(ROOT, 'data')
+
+
 def pool_copy_source(source):
-    """Make the pool's template from a seeded kodi-dev data folder."""
-    if not source or not os.path.exists(os.path.join(source, 'seed.json')):
-        die('{} holds no seeded environment: run ./kdev seed there first, or pass --from with '
-            'another data folder'.format(source))
+    """Make the pool's template from a seeded kodi-dev data folder, or from another pool's
+    template (its Kodi profile is kodi-template, not kodi)."""
+    check_seed(source, 'run ./kdev seed there first, or pass --from with another data folder')
     if in_use_by_container(source):
         die('{} is in use by running containers; stop that environment while the pool copies it '
             '(once), or pass --from with another data folder'.format(source))
     print('kdev: copying Jellyfin, media and the Kodi profile from {} as pool template'.format(source))
     copy_tree(os.path.join(source, 'jellyfin', 'config'), os.path.join(pool_data(), 'jellyfin', 'config'))
     copy_tree(os.path.join(source, 'media'), os.path.join(pool_data(), 'media'), link=True)
-    copy_tree(os.path.join(source, 'kodi'), pool_template())
+    kodi = os.path.join(source, 'kodi-template')
+    copy_tree(kodi if os.path.isdir(kodi) else os.path.join(source, 'kodi'), pool_template())
     for pattern in TEMPLATE_SKIP:
         for path in glob.glob(os.path.join(pool_template(), pattern)):
             shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
@@ -1266,7 +1305,9 @@ def pool_up(args):
         n, text = pool_size(mem_available_gb(), os.cpu_count(), pool_running())
         print('kdev: pool size ' + text)
     if not os.path.exists(os.path.join(pool_data(), 'seed.json')):
-        pool_copy_source(args.source)
+        pool_copy_source(args.source or pool_default_source())
+    check_seed(pool_data(), 'make the pool again from a current one: KDEV_POOL={} ./kdev pool remove '
+                            '--yes, then pool up (or --from DIR)'.format(POOL))
     names = ['{}-{}'.format(POOL, k) for k in range(n)]
     mounts = addon_mounts(args.addon) if args.addon else None
     cpus = args.cpus or os.environ.get('KDEV_POOL_CPUS')
@@ -1403,9 +1444,10 @@ def main():
     p.add_argument('--cpus', type=float, metavar='N',
                    help='limit each worker\'s Kodi to N cores (also KDEV_POOL_CPUS; up only, '
                         'written with the mounts, so give --skin again)')
-    p.add_argument('--from', dest='source', default=os.path.join(ROOT, 'data'),
+    p.add_argument('--from', dest='source',
                    help='seeded data folder the pool copies its template from on first use '
-                        '(default: data/ of the default environment)')
+                        '(default: a pool of its own takes the default pool\'s template, '
+                        'the default pool data/ of the default environment)')
     p.add_argument('--yes', action='store_true')
     p.set_defaults(func=cmd_pool)
 

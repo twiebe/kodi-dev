@@ -359,3 +359,51 @@ class FaultproxyHostTest(unittest.TestCase):
                                  'kdev-plex:32400')
         self.assertEqual(headers, ['Upgrade: websocket', 'Host: kdev-plex:32400', 'Origin: http://kdev-plex:32400'])
         self.assertEqual(proxy.set_host(['Host: faultproxy:32400'], 'kdev-plex:32400'), ['Host: kdev-plex:32400'])
+
+
+class SeedProblems(unittest.TestCase):
+    CURRENT = {'admin': {'token': 't', 'api_key': 'k'}, 'users': {'tester': {}},
+               'libraries': {'Movies': '1', 'Shows': '2', 'Music': '3'},
+               'items': {'Kdev Alpha': 'a', 'Blue Satellite': 'b'}}
+
+    def test_a_current_seed_has_none(self):
+        self.assertEqual(kdev.seed_problems(self.CURRENT), [])
+
+    def test_an_old_seed_lacks_the_libraries_and_the_music(self):
+        old = dict(self.CURRENT, items={'Kdev Alpha': 'a'})
+        del old['libraries']
+        problems = kdev.seed_problems(old)
+        self.assertIn('libraries', problems)
+        self.assertIn('libraries.Music', problems)
+        self.assertIn('items (no music album)', problems)
+
+    def test_check_seed_dies_with_how_to_fix_it(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, 'seed.json'), 'w') as f:
+                json.dump({'admin': {}}, f)
+            with mock.patch.object(kdev, 'die', side_effect=SystemExit) as die, self.assertRaises(SystemExit):
+                kdev.check_seed(folder, 'run kdev seed')
+            self.assertIn('run kdev seed', die.call_args[0][0])
+            self.assertIn('libraries', die.call_args[0][0])
+
+
+class PoolDefaultSource(unittest.TestCase):
+    def test_a_pool_of_its_own_takes_the_default_pools_template(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'POOL', 'edge'):
+            os.makedirs(os.path.join(folder, 'pool', 'data'))
+            open(os.path.join(folder, 'pool', 'data', 'seed.json'), 'w').close()
+            self.assertEqual(kdev.pool_default_source(), os.path.join(folder, 'pool', 'data'))
+
+    def test_without_a_seeded_default_pool_data(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'POOL', 'edge'):
+            self.assertEqual(kdev.pool_default_source(), os.path.join(kdev.ROOT, 'data'))
+
+    def test_the_default_pool_takes_data(self):
+        with mock.patch.object(kdev, 'POOL', 'pool'):
+            self.assertEqual(kdev.pool_default_source(), os.path.join(kdev.ROOT, 'data'))
