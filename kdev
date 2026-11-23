@@ -41,6 +41,16 @@ PLEX_FAULTPROXY_URL = 'http://faultproxy:32400'  # compose.plex.yaml
 PLEX_PORT = 32400  # host port of the default environment, instance k adds 10*k
 CLIENT_AUTH = 'MediaBrowser Client="kodi-dev", Device="kdev", DeviceId="kdev", Version="1.0"'
 
+# KDEV_KODI picks the Kodi of an environment or pool, default 21. 21 is Debian's package
+# (kodi/Dockerfile, KODI_DEBIAN_SUITE and KODI_VERSION say which); 22 is not packaged anywhere
+# current, so it is built from a git tag of xbmc/xbmc (kodi/Dockerfile.source, KODI_REF). Each
+# has its own image tag, so both can be built side by side.
+KODI_DEFAULT = '21'
+KODI_BUILDS = {
+    '21': {'KODI_DOCKERFILE': 'Dockerfile'},
+    '22': {'KODI_DOCKERFILE': 'Dockerfile.source', 'KODI_REF': '22.0rc2-Piers'},
+}
+
 # Test media: (library folder, relative path, nfo xml). Ten minutes each, so
 # Jellyfin's default minimum resume duration (5 min) does not swallow progress.
 MEDIA_SECONDS = 600
@@ -98,17 +108,48 @@ def read_env(path):
 
 def env():
     """Values from .env, then for an instance its .env and ports, overridden by the
-    process environment."""
+    process environment (except an instance's own KDEV_KODI), plus the Kodi image's variables
+    (kodi_build)."""
     values = read_env(os.path.join(ROOT, '.env'))
+    pinned = {}
     if INSTANCE:
         folder = os.path.join(INSTANCES, INSTANCE)
-        values.update(read_env(os.path.join(folder, '.env')))
+        own = read_env(os.path.join(folder, '.env'))
+        values.update(own)
         values.update(read_env(os.path.join(folder, 'ports.env')))
+        # a pool worker's Kodi is the pool's (pool_worker_kodi): KDEV_KODI of the process does
+        # not switch it, that would start a profile of one version in another Kodi
+        pinned = {k: v for k, v in own.items() if k == 'KDEV_KODI'}
     values.update({k: v for k, v in os.environ.items()
-                   if k in values or k.startswith(('KDEV_PLEX', 'KODI_', 'JELLYFIN_', 'ADDON_', 'PLEX_'))})
+                   if k in values or k.startswith(('KDEV_PLEX', 'KDEV_KODI', 'KODI_', 'JELLYFIN_', 'ADDON_', 'PLEX_'))})
+    values.update(pinned)
+    values.update(kodi_build(values))
     values['KDEV_DATA'] = DATA
     values.setdefault('PLEX_PORT', str(PLEX_PORT + 10 * int(values.get('KDEV_SLOT') or 0)))
     return values
+
+
+def kodi_major(values):
+    """The Kodi version KDEV_KODI asks for, '21' without it."""
+    major = values.get('KDEV_KODI') or KODI_DEFAULT
+    if major not in KODI_BUILDS:
+        die('KDEV_KODI={} is no Kodi kdev can build; it knows {}'.format(major, ', '.join(sorted(KODI_BUILDS))))
+    return major
+
+
+def kodi_build(values):
+    """The compose variables of the Kodi image for VALUES (KDEV_KODI): what VALUES sets itself
+    stays, the rest comes from KODI_BUILDS, and the image is named after what it holds."""
+    major = kodi_major(values)
+    build = dict(KODI_BUILDS[major])
+    build.update({k: v for k, v in values.items() if k in ('KODI_DOCKERFILE', 'KODI_REF')})
+    if 'KODI_IMAGE' in values:
+        build['KODI_IMAGE'] = values['KODI_IMAGE']
+    elif build.get('KODI_REF'):
+        build['KODI_IMAGE'] = 'kodi-dev/kodi:' + build['KODI_REF']
+    else:
+        build['KODI_IMAGE'] = 'kodi-dev/kodi:' + values.get('KODI_DEBIAN_SUITE', 'trixie')
+    return build
 
 
 def plex_enabled():
@@ -1215,6 +1256,25 @@ def pool_default_source():
     return os.path.join(ROOT, 'data')
 
 
+def pool_kodi_file():
+    return os.path.join(pool_data(), 'kodi.version')
+
+
+def pool_kodi(requested):
+    """The Kodi version of the pool: what its template was made for (kodi.version, '21' for a
+    pool from before KDEV_KODI), or for a new pool REQUESTED (KDEV_KODI) or the default. A pool
+    keeps its version: Kodi migrates the libraries of a profile up to its own version on the first
+    start and an older Kodi cannot read them back, so another version needs a pool of its own."""
+    path = pool_kodi_file()
+    if os.path.exists(os.path.join(pool_data(), 'seed.json')):
+        current = open(path).read().strip() if os.path.exists(path) else KODI_DEFAULT
+        if requested and requested != current:
+            die('pool {} runs Kodi {}, not {}: give Kodi {} a pool of its own (KDEV_POOL=k{} '
+                'KDEV_KODI={} ./kdev pool up)'.format(POOL, current, requested, requested, requested, requested))
+        return current
+    return kodi_major({'KDEV_KODI': requested})
+
+
 def pool_copy_source(source):
     """Make the pool's template from a seeded kodi-dev data folder, or from another pool's
     template (its Kodi profile is kodi-template, not kodi)."""
@@ -1243,6 +1303,15 @@ def addon_mounts(folders):
             die('{} is no add-on folder ({})'.format(folder, e))
         mounts.append('{}:/home/kodi/.kodi/addons/{}'.format(folder, addon_id))
     return mounts
+
+
+def pool_worker_kodi(name, kodi):
+    """The worker's .env names the pool's Kodi (KDEV_KODI), so every later kdev command on it
+    (restart, logs, a test's compose call) takes the same image."""
+    path = os.path.join(INSTANCES, name, '.env')
+    lines = [line for line in (open(path).read().splitlines() if os.path.exists(path) else [])
+             if not line.startswith('KDEV_KODI=')]
+    write_file(path, '\n'.join(lines + ['KDEV_KODI=' + kodi]) + '\n')
 
 
 def pool_worker(name, mounts, fresh, cpus=None):
@@ -1304,8 +1373,10 @@ def pool_up(args):
     else:
         n, text = pool_size(mem_available_gb(), os.cpu_count(), pool_running())
         print('kdev: pool size ' + text)
+    kodi = pool_kodi(os.environ.get('KDEV_KODI'))
     if not os.path.exists(os.path.join(pool_data(), 'seed.json')):
         pool_copy_source(args.source or pool_default_source())
+        write_file(pool_kodi_file(), kodi + '\n')
     check_seed(pool_data(), 'make the pool again from a current one: KDEV_POOL={} ./kdev pool remove '
                             '--yes, then pool up (or --from DIR)'.format(POOL))
     names = ['{}-{}'.format(POOL, k) for k in range(n)]
@@ -1314,6 +1385,7 @@ def pool_up(args):
     if cpus and mounts is None:
         mounts = []
     for name in names:
+        pool_worker_kodi(name, kodi)
         pool_worker(name, mounts, fresh=False, cpus=cpus)
     for name in pool_workers():
         if name not in names:
@@ -1373,6 +1445,8 @@ def pool_status(args):
             print('{:<8} {:<5} rpc {:<5} vnc {:<5} jellyfin {:<5} faultproxy {:<5} kodi {:>9} jellyfin {:>9} {}'.format(
                 name, state, values['KODI_RPC_PORT'], values['KODI_VNC_PORT'], values['JELLYFIN_PORT'],
                 values['FAULTPROXY_PORT'], mib(PROJECT, 'kodi'), mib(PROJECT, 'jellyfin'), ' '.join(mounts)))
+    path = pool_kodi_file()
+    print('kdev: pool {} runs Kodi {}'.format(POOL, open(path).read().strip() if os.path.exists(path) else KODI_DEFAULT))
     print('kdev: ' + pool_size(mem_available_gb(), os.cpu_count(), pool_running())[1])
 
 

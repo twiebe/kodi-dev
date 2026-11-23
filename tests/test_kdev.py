@@ -344,6 +344,84 @@ class PlexKodiConnectProfile(unittest.TestCase):
                          ('3.2.2', 'metadata.themoviedb.org.python/m-3.2.2.zip'))
 
 
+class KodiBuild(unittest.TestCase):
+    """KDEV_KODI picks the Kodi image: 21 from Debian by default, 22 built from its git tag."""
+
+    def test_default_is_debians_21(self):
+        build = kdev.kodi_build({})
+        self.assertEqual(build['KODI_DOCKERFILE'], 'Dockerfile')
+        self.assertEqual(build['KODI_IMAGE'], 'kodi-dev/kodi:trixie')
+
+    def test_debian_suite_names_the_21_image(self):
+        self.assertEqual(kdev.kodi_build({'KODI_DEBIAN_SUITE': 'forky'})['KODI_IMAGE'], 'kodi-dev/kodi:forky')
+
+    def test_22_from_source_with_its_own_image(self):
+        build = kdev.kodi_build({'KDEV_KODI': '22'})
+        self.assertEqual(build['KODI_DOCKERFILE'], 'Dockerfile.source')
+        self.assertEqual(build['KODI_IMAGE'], 'kodi-dev/kodi:' + build['KODI_REF'])
+
+    def test_own_values_win(self):
+        build = kdev.kodi_build({'KDEV_KODI': '22', 'KODI_REF': 'master', 'KODI_IMAGE': 'x:y'})
+        self.assertEqual((build['KODI_REF'], build['KODI_IMAGE']), ('master', 'x:y'))
+        self.assertEqual(kdev.kodi_build({'KDEV_KODI': '22', 'KODI_REF': 'master'})['KODI_IMAGE'],
+                         'kodi-dev/kodi:master')
+
+    def test_unknown_version(self):
+        with self.assertRaises(SystemExit):
+            kdev.kodi_build({'KDEV_KODI': '19'})
+
+
+class PoolKodi(unittest.TestCase):
+    """A pool keeps the Kodi its template was made for."""
+
+    def pool(self, folder, version=None):
+        data = os.path.join(folder, 'k22', 'data')
+        os.makedirs(data)
+        open(os.path.join(data, 'seed.json'), 'w').close()
+        if version:
+            with open(os.path.join(data, 'kodi.version'), 'w') as f:
+                f.write(version + '\n')
+
+    def test_new_pool_takes_the_request_or_the_default(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'POOL', 'k22'):
+            self.assertEqual(kdev.pool_kodi('22'), '22')
+            self.assertEqual(kdev.pool_kodi(None), '21')
+
+    def test_existing_pool_keeps_its_version(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'POOL', 'k22'):
+            self.pool(folder, '22')
+            self.assertEqual(kdev.pool_kodi(None), '22')
+            self.assertEqual(kdev.pool_kodi('22'), '22')
+            with self.assertRaises(SystemExit):
+                kdev.pool_kodi('21')
+
+    def test_pool_from_before_kdev_kodi_is_21(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'POOL', 'k22'):
+            self.pool(folder)
+            self.assertEqual(kdev.pool_kodi(None), '21')
+            with self.assertRaises(SystemExit):
+                kdev.pool_kodi('22')
+
+    def test_worker_env_pins_the_version_over_the_process(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
+                mock.patch.object(kdev, 'ROOT', folder), mock.patch.object(kdev, 'INSTANCE', 'k22-0'), \
+                mock.patch.dict(os.environ, {'KDEV_KODI': '21'}):
+            os.makedirs(os.path.join(folder, 'k22-0'))
+            with open(os.path.join(folder, 'k22-0', '.env'), 'w') as f:
+                f.write('ADDON_ID=skin.x\n')
+            kdev.pool_worker_kodi('k22-0', '22')
+            text = open(os.path.join(folder, 'k22-0', '.env')).read()
+            self.assertIn('ADDON_ID=skin.x', text)
+            self.assertEqual(text.count('KDEV_KODI='), 1)
+            self.assertEqual(kdev.env()['KODI_DOCKERFILE'], 'Dockerfile.source')
+
 if __name__ == '__main__':
     unittest.main()
 

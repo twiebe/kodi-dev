@@ -1,0 +1,87 @@
+# Kodi built from source at a git tag of xbmc/xbmc, for versions Debian does not ship yet
+# (Kodi 22 "Piers": neither Debian nor the team-xbmc PPAs have a current build). KODI_REF picks
+# the tag, so the image is pinned like the Debian one is to a package version. The runtime
+# side (X display, VNC, tools, entrypoint) is the same as Dockerfile's; see there.
+ARG DEBIAN_SUITE=trixie
+
+FROM debian:${DEBIAN_SUITE}-slim AS swapcap
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY swapcap.c /src/swapcap.c
+RUN gcc -O2 -shared -fPIC -o /src/libswapcap.so /src/swapcap.c -ldl
+
+FROM debian:${DEBIAN_SUITE}-slim
+
+ARG UID=1000
+ARG GID=1000
+ARG KODI_REF=22.0rc2-Piers
+# parallel compile jobs, empty: one per core
+ARG KODI_JOBS=
+
+# Build dependencies: Debian's own for its kodi package (deb-src of the suite) plus what a
+# newer Kodi adds. ffmpeg (Kodi 22 pins 9.x, trixie has 7.1) and SWIG (bindings need 4.5) are
+# built by Kodi's cmake (ENABLE_INTERNAL_*). The -dev packages stay: the libraries they pull
+# in are the runtime ones, and keeping them is simpler than a runtime list per Kodi version.
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get build-dep -y --no-install-recommends kodi \
+    && apt-get install -y --no-install-recommends \
+        git ca-certificates curl bison nasm meson ninja-build gperf \
+        autoconf automake autopoint libtool gettext pkg-config \
+        libpcre2-dev libdav1d-dev libdisplay-info-dev libexiv2-dev \
+        nlohmann-json3-dev libtinyxml2-dev libudfread-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 --branch "${KODI_REF}" https://github.com/xbmc/xbmc.git /usr/src/kodi
+
+# Kodi's own ffmpeg, SWIG and crossguid (Kodi 22 does not find Debian's); Debian's flatbuffers and fstrcmp
+# (make, not Ninja: Ninja finds no rule for the internal libraries Kodi builds)
+RUN mkdir /usr/src/kodi-build && cd /usr/src/kodi-build \
+    && cmake /usr/src/kodi -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr \
+        -DCORE_PLATFORM_NAME=x11 -DAPP_RENDER_SYSTEM=gl \
+        -DENABLE_INTERNAL_FFMPEG=ON -DENABLE_INTERNAL_SWIG=ON -DENABLE_INTERNAL_CROSSGUID=ON \
+        -DENABLE_TESTING=OFF -DENABLE_AIRTUNES=OFF -DENABLE_CEC=OFF -DENABLE_LIRCCLIENT=OFF
+
+RUN cd /usr/src/kodi-build \
+    && cmake --build . -- -j"${KODI_JOBS:-$(nproc)}" \
+    && cmake --install . \
+    && install -d /usr/lib/python3/dist-packages/kodi \
+    && install -m 644 /usr/src/kodi/tools/EventClients/lib/python/__init__.py \
+        /usr/src/kodi/tools/EventClients/lib/python/xbmcclient.py /usr/lib/python3/dist-packages/kodi/ \
+    && cd / && rm -rf /usr/src/kodi-build /usr/src/kodi
+
+# The runtime side, as in Dockerfile. kdev sends builtins with the event client module
+# (kodi.xbmcclient), copied above from the source as Debian's kodi-eventclients-common has it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        xvfb \
+        x11vnc \
+        x11-utils \
+        imagemagick \
+        libgl1-mesa-dri \
+        libegl-mesa0 \
+        mesa-utils \
+        pulseaudio \
+        python3 \
+        procps \
+        sqlite3 \
+        gdb \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -g ${GID} kodi \
+    && useradd -m -u ${UID} -g ${GID} -s /bin/bash kodi
+
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY install_deps.py enable_addons.py /usr/local/lib/kodi-dev/
+COPY --from=swapcap /src/libswapcap.so /usr/local/lib/kodi-dev/libswapcap.so
+COPY userdata/ /usr/local/share/kodi-dev/userdata/
+
+RUN install -d -m 1777 /tmp/.X11-unix
+
+ENV DISPLAY=:99 \
+    LIBGL_ALWAYS_SOFTWARE=1
+
+USER kodi
+WORKDIR /home/kodi
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
