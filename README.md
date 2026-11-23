@@ -15,6 +15,7 @@ read the log, take screenshots and check the server state.
 | `kodi`     | Debian with Kodi `${KODI_VERSION}` (default 21.2), Xvfb + software GL, PulseAudio null sink | 8080 JSON-RPC, 5900 VNC |
 | `jellyfin` | `jellyfin/jellyfin:${JELLYFIN_VERSION}` (default 12.3)              | 8096             |
 | `faultproxy` | Proxy in front of Jellyfin that fails selected requests (`kdev fault`) | 8097           |
+| `plex`     | Optional: `plexinc/pms-docker:${PLEX_VERSION}` (default 1.43.5), only with `KDEV_PLEX=1`, see [Plex](#plex) | 32400 |
 
 - The add-on under test is bind-mounted into Kodi's add-ons folder, so code
   changes are live. Python service code needs `./kdev restart`.
@@ -118,6 +119,7 @@ one) syncs the seeded libraries the add-on does not sync yet.
 ./kdev userdata tester 'Kdev Alpha'                    # played state + resume position
 ./kdev user tester [enable|disable]                    # e.g. to provoke 401s
 ./kdev jf GET /Users                                   # any API call with the admin key
+./kdev plex GET /library/sections                      # Plex API call (KDEV_PLEX=1)
 
 # Fault injection (add-on must use http://faultproxy:8096 as server address)
 ./kdev fault add 'IncludeItemTypes=Movie' --times 1    # answer with 500 once
@@ -198,6 +200,10 @@ or server settings on one worker never reach another.
   music library included. That
   environment must be stopped for the copy. To take a newer one, `pool remove
   --yes` and `pool up --from DIR` again.
+- `pool up` checks the template's `seed.json` against what `kdev seed` writes
+  today (admin token and API key, users, the libraries Movies, Shows and Music,
+  a music album) and stops with what is missing, before a test run fails on it
+  file by file. A seed from an older kdev lacks the libraries and the music.
 - A worker starts as a copy of the template; the add-on profiles sign it in as
   `tester` on its own Jellyfin. `pool reset` (or `kdev -i pool-K reset --yes`
   for one worker) copies the template again.
@@ -214,7 +220,10 @@ or server settings on one worker never reach another.
 Two pools can run side by side: `KDEV_POOL=NAME` (lower case letters, digits, `-`) selects one
 of its own, with workers `NAME-0`, `NAME-1`, ..., its own template in `instances/NAME/data`,
 ports and compose projects. Unset or `1` is the default pool. Every `kdev pool` command takes
-it, e.g. `KDEV_POOL=e2e ./kdev pool up 4 --skin DIR`. A second pool shares the CPU with the
+it, e.g. `KDEV_POOL=e2e ./kdev pool up 4 --skin DIR`. Without `--from` such a pool copies the
+default pool's template (`instances/pool/data`) when it is seeded: that is the environment the
+tests run on, set up beyond `kdev seed` (The Matrix with its cast), while `data/` may hold an
+older seed. A second pool shares the CPU with the
 first, so give each fewer workers. In another git worktree of kodi-dev pick a name no other
 checkout uses: the compose projects are named after the instance, and only the ports are
 checked across worktrees.
@@ -253,7 +262,8 @@ To wait for a delayed request before acting, poll the log:
 `until ./kdev fault show | grep -q DELAY; do sleep 0.5; done`.
 
 To route an add-on through it, set its server address to
-`http://faultproxy:8096` (from the host: `http://localhost:8097`).
+`http://faultproxy:8096` (from the host: `http://localhost:8097`). For Plex
+(`KDEV_PLEX=1`): `http://faultproxy:32400`, no host port, see [Plex](#plex).
 
 Watch Kodi live with a VNC client on `localhost:5900` (no password) of the
 machine running Docker.
@@ -304,6 +314,72 @@ To sign in by hand instead (VNC, or `kdev action`): server
   several ids go as `id=<id>%2C<id>`.
 - Unit tests and linters run outside Docker: `pip install pytest black flake8`
   into a venv, then `pytest`, `black --check .`, `flake8` in the checkout.
+
+## Plex
+
+A Plex Media Server for PlexKodiConnect (PKC), off unless asked for: without
+`KDEV_PLEX=1` there is no Plex container, no image download and nothing waits
+for it. With it (in `.env`, an instance's `.env` or the environment), `kdev up`
+starts the `plex` service too (compose profile `plex`) and waits for it; Kodi
+does not depend on it. `kdev down` always stops it.
+
+```sh
+# instances/plex/.env (or .env)
+ADDON_DIR=/workspaces/plexkodiconnect
+ADDON_ID=plugin.video.plexkodiconnect
+KDEV_PLEX=1
+
+./kdev -i plex up
+./kdev -i plex seed                                    # Plex libraries, PKC profile, waits for PKC's sync
+./kdev -i plex seed --plex-movies 5000 --plex-shows 50 --plex-seasons 2 --plex-episodes 10
+./kdev -i plex plex GET /library/sections              # any Plex API call
+```
+
+- The server is not claimed and has no plex.tv account. The Docker networks may
+  use it without a token (`ALLOWED_NETWORKS`), but only under an IP address or
+  its own host name: add-ons use `http://kdev-plex:32400` (Plex answers 401 for
+  `plex:32400`, DNS rebinding protection). From the host: port `PLEX_PORT`
+  (32400, instance k: 32400+10k). Its data is in `data/plex/`.
+- `kdev seed` creates the libraries `Movies` and `TV Shows` (agent "Personal
+  Media", no internet lookups: titles from the file names, posters from
+  `poster.jpg`; movies are of subtype `clip`), turns off Plex's background
+  analysis, scans and waits until Plex has every file. Plex has its own media
+  folder, `data/plex/media/`: Kdev Alpha, Kdev Beta and Kdev Show as hard links
+  to the Jellyfin media, plus the synthetic library.
+- `--plex-movies N` and `--plex-shows N` (with `--plex-seasons`, default 1, and
+  `--plex-episodes` per season, default 10) make the synthetic library exactly
+  that size, more items are deleted; without them it stays as it is. Every item
+  is a copy of one 2 s clip (6 KB; Plex takes hard links to one file for a
+  single item) and a hard-linked poster. Plex scans about 15 items a second.
+- `seed.json` has `plex`: address, machine identifier, library keys, counts.
+- The fault proxy also listens in front of Plex, on `http://faultproxy:32400`
+  (`compose.plex.yaml`, added only with `KDEV_PLEX=1`). It sends Plex's own
+  host name as `Host`. Rules are the same as for Jellyfin, in the same file,
+  and `kdev fault show` prints Plex hits with `PLEX` in front, e.g.
+  `./kdev fault add '/library/sections/\d+/all.*X-Plex-Container-Start=200' --times 1`.
+  `KDEV_PLEX_FAULTPROXY=1` makes the PKC profile use that address.
+- Plex does not fetch artwork from private addresses (error -42): test images
+  must be local files next to the media.
+- The pool does not include Plex: workers never start one.
+
+### PlexKodiConnect (plugin.video.plexkodiconnect)
+
+`profiles/plugin.video.plexkodiconnect.py` connects PKC without its setup
+wizard: server `kdev-plex:32400` with name and machine identifier, a user name
+and no token (no plex.tv sign-in), install questions answered (add-on paths,
+no music, no FanArtTV), the library choice made for this server (all
+libraries), a device id (PKC asks for a Kodi restart when it makes one), and
+what PKC's setup would otherwise add and restart Kodi for (the "Masterlock"
+sources in `sources.xml`, `cleanonupdate` off in `advancedsettings.xml`). It
+also installs PKC's helper add-ons (`plugin.video.plexkodiconnect.movies`,
+`.tvshows`, from PKC's GitHub repository, they are not in Kodi's) and TMDb's
+movie scraper 3.x from the Kodi repository (Debian's Kodi ships 1.3.1, which
+PKC refuses). Once Kodi runs, `started()` waits for PKC's sync at Kodi start
+and prints how long it took (from `kodi.log`) and how many movies and episodes
+PKC put into `MyVideos*.db`.
+
+Artwork caching (`enableTextureCache`) stays off: PKC would set a password on
+Kodi's web server, and kdev's JSON-RPC calls have none.
 
 ## Testing tips
 

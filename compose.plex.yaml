@@ -1,0 +1,6 @@
+# Added by kdev with KDEV_PLEX=1 only: the fault proxy also listens in front of Plex,
+# http://faultproxy:32400 (kdev fault, PlexKodiConnect with KDEV_PLEX_FAULTPROXY=1)
+services:
+  faultproxy:
+    environment:
+      PLEX_UPSTREAM: kdev-plex:32400

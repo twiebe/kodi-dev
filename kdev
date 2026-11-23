@@ -34,6 +34,11 @@ PROJECT = DATA = SEED_FILE = KODI_HOME = KODI_LOG = FAULTS = FAULT_LOG = None
 JF_ADMIN = ('admin', 'admin')
 JF_USERS = [('tester', 'tester'), ('nopass', '')]
 JF_INTERNAL_URL = 'http://jellyfin:8096'
+# Plex Media Server, only with KDEV_PLEX=1 (compose profile plex): no plex.tv account, the
+# Docker networks may use it without a token (ALLOWED_NETWORKS in compose.yaml)
+PLEX_INTERNAL_URL = 'http://kdev-plex:32400'  # Plex refuses other host names without a token
+PLEX_FAULTPROXY_URL = 'http://faultproxy:32400'  # compose.plex.yaml
+PLEX_PORT = 32400  # host port of the default environment, instance k adds 10*k
 CLIENT_AUTH = 'MediaBrowser Client="kodi-dev", Device="kdev", DeviceId="kdev", Version="1.0"'
 
 # Test media: (library folder, relative path, nfo xml). Ten minutes each, so
@@ -99,9 +104,19 @@ def env():
         folder = os.path.join(INSTANCES, INSTANCE)
         values.update(read_env(os.path.join(folder, '.env')))
         values.update(read_env(os.path.join(folder, 'ports.env')))
-    values.update({k: v for k, v in os.environ.items() if k in values or k.startswith(('KODI_', 'JELLYFIN_', 'ADDON_'))})
+    values.update({k: v for k, v in os.environ.items()
+                   if k in values or k.startswith(('KDEV_PLEX', 'KODI_', 'JELLYFIN_', 'ADDON_', 'PLEX_'))})
     values['KDEV_DATA'] = DATA
+    values.setdefault('PLEX_PORT', str(PLEX_PORT + 10 * int(values.get('KDEV_SLOT') or 0)))
     return values
+
+
+def plex_enabled():
+    """KDEV_PLEX=1 (.env, an instance's .env or the environment) adds the Plex Media Server.
+    Pool workers never get one: the pool template has no Plex."""
+    if INSTANCE and INSTANCE in pool_workers():
+        return False
+    return env().get('KDEV_PLEX', '').lower() in ('1', 'true', 'yes', 'on')
 
 
 def kodi_user():
@@ -188,9 +203,11 @@ def die(message):
 # --- docker -----------------------------------------------------------------
 
 def compose_files():
-    """compose.yaml and compose.override.yaml, plus instances/NAME/compose.yaml for an
-    instance, e.g. to mount another checkout of an add-on or skin."""
+    """compose.yaml (with KDEV_PLEX=1 also compose.plex.yaml) and compose.override.yaml, plus
+    instances/NAME/compose.yaml for an instance, e.g. to mount another checkout of an add-on or skin."""
     files = ['compose.yaml']
+    if plex_enabled():
+        files.append('compose.plex.yaml')  # the fault proxy in front of Plex too
     if os.path.exists(os.path.join(ROOT, 'compose.override.yaml')):
         files.append('compose.override.yaml')
     if INSTANCE and os.path.exists(os.path.join(INSTANCES, INSTANCE, 'compose.yaml')):
@@ -199,7 +216,9 @@ def compose_files():
 
 
 def compose(*args, check=True, capture=False):
-    cmd = ['docker', 'compose', '-p', PROJECT] + compose_files() + list(args)
+    # The plex service is in a compose profile: only with KDEV_PLEX=1, but down always stops it
+    profiles = ['--profile', 'plex'] if args[:1] == ('down',) or plex_enabled() else []
+    cmd = ['docker', 'compose', '-p', PROJECT] + compose_files() + profiles + list(args)
     # Variables of the process override .env when compose fills in compose.yaml
     result = subprocess.run(cmd, cwd=ROOT, text=True, env=dict(os.environ, **env()),
                             stdout=subprocess.PIPE if capture else None)
@@ -282,7 +301,10 @@ def wait_for(check, timeout, what):
 # --- environment lifecycle --------------------------------------------------
 
 def ensure_dirs():
-    for path in ('kodi', 'jellyfin/config', 'jellyfin/cache', 'media', 'faults'):
+    paths = ['kodi', 'jellyfin/config', 'jellyfin/cache', 'media', 'faults']
+    if plex_enabled():
+        paths += ['plex/config', 'plex/transcode', 'plex/media/movies', 'plex/media/shows']
+    for path in paths:
         os.makedirs(os.path.join(DATA, path), exist_ok=True)
 
 
@@ -309,7 +331,11 @@ def jellyfin_ready():
 def cmd_wait(args):
     wait_for(kodi_ready, 180, 'Kodi')
     wait_for(jellyfin_ready, 180, 'Jellyfin')
-    print('kdev: Kodi and Jellyfin are up')
+    if plex_enabled():
+        wait_for(plex_ready, 180, 'Plex')
+        print('kdev: Kodi, Jellyfin and Plex are up')
+    else:
+        print('kdev: Kodi and Jellyfin are up')
 
 
 def kodi_pids():
@@ -555,6 +581,220 @@ def seed_jellyfin():
     return seed
 
 
+# --- Plex (KDEV_PLEX=1) -----------------------------------------------------
+# Plex gets its own media folder (data/plex/media, Jellyfin does not see it): the seeded
+# movies and show as hard links, plus a synthetic library of any size for sync measurements
+# (kdev seed --plex-movies N --plex-shows N). No agent looks anything up on the internet
+# (tv.plex.agents.none): titles come from the file names, posters from poster.jpg files.
+
+# (title, type, scanner, folder in the container)
+PLEX_LIBRARIES = (('Movies', 'movie', 'Plex Movie', '/media/movies'),
+                  ('TV Shows', 'show', 'Plex TV Series', '/media/shows'))
+PLEX_PREFS = {
+    'sendCrashReports': '0', 'GdmEnabled': '0', 'ScheduledLibraryUpdatesEnabled': '0',
+    'FSEventLibraryUpdatesEnabled': '0', 'ButlerTaskDeepMediaAnalysis': '0',
+    'ButlerTaskUpgradeMediaAnalysis': '0', 'ButlerTaskRefreshLocalMedia': '0',
+    'ButlerTaskRefreshPeriodicMetadata': '0', 'GenerateChapterThumbBehavior': 'never',
+    'LoudnessAnalysisBehavior': 'never', 'GenerateIntroMarkerBehavior': 'never',
+    'GenerateCreditsMarkerBehavior': 'never', 'GenerateAdMarkerBehavior': 'never',
+    'GenerateVADBehavior': 'never',
+}
+# Plex takes hard links to one file for one item, so every synthetic clip is a copy (6 KB)
+SYNTH_MOVIE = 'Kdev Movie {:05d}'
+SYNTH_SHOW = 'Kdev Series {:04d}'
+
+
+def plex_url(path):
+    return 'http://localhost:{}{}'.format(env()['PLEX_PORT'], path)
+
+
+def plex(method, path, timeout=30):
+    return http(method, plex_url(path), headers={'Accept': 'application/json'}, timeout=timeout)
+
+
+def plex_ok(method, path):
+    status, res = plex(method, path)
+    if status >= 300:
+        die('Plex {} {} -> HTTP {} {}'.format(method, path, status, res))
+    return (res or {}).get('MediaContainer', {}) if isinstance(res, dict) else {}
+
+
+def plex_ready():
+    # While its plug-ins start, Plex answers with startState and refuses library calls
+    status, res = plex('GET', '/identity', timeout=5)
+    return status == 200 and isinstance(res, dict) and 'startState' not in res.get('MediaContainer', {})
+
+
+def plex_base_media():
+    """The seeded movies and show for Plex: (path below data/media, path below data/plex/media).
+    Movies without the year in the name, the agent would keep it in the title."""
+    return [(os.path.join(lib, rel), os.path.join(lib, re.sub(r' \(\d{4}\)', '', rel) if lib == 'movies' else rel))
+            for lib, rel, _ in MEDIA]
+
+
+def synthetic_movies(count):
+    """Folder names of the synthetic movies, each with NAME.mkv and poster.jpg."""
+    return [SYNTH_MOVIE.format(i) for i in range(1, count + 1)]
+
+
+def synthetic_shows(shows, seasons, episodes):
+    """{show folder name: [episode files below it]} of the synthetic shows."""
+    result = {}
+    for s in range(1, shows + 1):
+        name = SYNTH_SHOW.format(s)
+        result[name] = ['Season {:02d}/{} - S{:02d}E{:02d}.mkv'.format(n, name, n, e)
+                        for n in range(1, seasons + 1) for e in range(1, episodes + 1)]
+    return result
+
+
+def plex_sample():
+    """A 2 s clip and a poster that the synthetic items are made of, in data/plex/sample."""
+    sample = os.path.join(DATA, 'plex', 'sample')
+    clip, poster = os.path.join(sample, 'clip.mkv'), os.path.join(sample, 'poster.jpg')
+    if not (os.path.exists(clip) and os.path.exists(poster)):
+        os.makedirs(sample, exist_ok=True)
+        ffmpeg = ['/usr/lib/jellyfin-ffmpeg/ffmpeg', '-loglevel', 'error', '-y']
+        commands = [
+            ffmpeg + ['-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=5', '-f', 'lavfi', '-i',
+                      'anullsrc=r=8000:cl=mono', '-t', '2', '-c:v', 'libx264', '-preset', 'ultrafast',
+                      '-crf', '45', '-c:a', 'aac', '-b:a', '8k', '/out/clip.mkv'],
+            ffmpeg + ['-f', 'lavfi', '-i', 'gradients=s=600x900:c0=0x1b1464:c1=0xf9ca24:speed=0',
+                      '-frames:v', '1', '-q:v', '5', '/out/poster.jpg']]
+        compose('run', '--rm', '--no-deps', '-T', '-v', sample + ':/out', '--entrypoint', '/bin/sh', 'jellyfin',
+                '-c', ' && '.join(shlex.join(c) for c in commands))
+    return clip, poster
+
+
+def link_or_copy(source, target):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
+def folders_to_change(existing, wanted):
+    """(missing, extra) folder names: the WANTED ones not in EXISTING and the other way round."""
+    return sorted(set(wanted) - set(existing)), sorted(set(existing) - set(wanted))
+
+
+def synthetic_folders(root, prefix):
+    return [name for name in os.listdir(root) if name.startswith(prefix)] if os.path.isdir(root) else []
+
+
+def seed_plex_media(args):
+    """Hard links to the seeded media, and with --plex-movies / --plex-shows exactly that many
+    synthetic items (more are deleted). Without them the synthetic items stay as they are."""
+    media = os.path.join(DATA, 'plex', 'media')
+    for source, target in plex_base_media():
+        if not os.path.exists(os.path.join(media, target)):
+            link_or_copy(os.path.join(DATA, 'media', source), os.path.join(media, target))
+    clip, poster = plex_sample()
+    show_poster = os.path.join(media, 'shows', 'Kdev Show', 'poster.jpg')
+    if not os.path.exists(show_poster):
+        link_or_copy(poster, show_poster)
+
+    movies = getattr(args, 'plex_movies', None)
+    if movies is not None:
+        root = os.path.join(media, 'movies')
+        missing, extra = folders_to_change(synthetic_folders(root, 'Kdev Movie '), synthetic_movies(movies))
+        for name in extra:
+            shutil.rmtree(os.path.join(root, name))
+        for name in missing:
+            os.makedirs(os.path.join(root, name))
+            shutil.copyfile(clip, os.path.join(root, name, name + '.mkv'))
+            link_or_copy(poster, os.path.join(root, name, 'poster.jpg'))
+        print('kdev: synthetic Plex movies: {} ({} new, {} removed)'.format(movies, len(missing), len(extra)))
+
+    shows = getattr(args, 'plex_shows', None)
+    if shows is not None:
+        root = os.path.join(media, 'shows')
+        wanted = synthetic_shows(shows, args.plex_seasons, args.plex_episodes)
+        # a show with other seasons or episodes than asked for is made again
+        for name in set(synthetic_folders(root, 'Kdev Series ')) & set(wanted):
+            folder = os.path.join(root, name)
+            have = {os.path.relpath(os.path.join(d, f), folder)
+                    for d, _, files in os.walk(folder) for f in files if f.endswith('.mkv')}
+            if have != set(wanted[name]):
+                shutil.rmtree(folder)
+        missing, extra = folders_to_change(synthetic_folders(root, 'Kdev Series '), wanted)
+        for name in extra:
+            shutil.rmtree(os.path.join(root, name))
+        for name in missing:
+            for rel in wanted[name]:
+                os.makedirs(os.path.dirname(os.path.join(root, name, rel)), exist_ok=True)
+                shutil.copyfile(clip, os.path.join(root, name, rel))
+            link_or_copy(poster, os.path.join(root, name, 'poster.jpg'))
+        print('kdev: synthetic Plex shows: {} x {} seasons x {} episodes ({} new, {} removed)'.format(
+            shows, args.plex_seasons, args.plex_episodes, len(missing), len(extra)))
+
+
+def count_videos(folder):
+    return sum(f.endswith('.mkv') for _, _, files in os.walk(folder) for f in files)
+
+
+def plex_counts(sections):
+    """Movies and episodes Plex has in the libraries SECTIONS ({title: key})."""
+    def total(key, plex_type):
+        path = '/library/sections/{}/all?type={}&X-Plex-Container-Start=0&X-Plex-Container-Size=0'
+        return plex_ok('GET', path.format(key, plex_type)).get('totalSize', 0)
+    return total(sections['Movies'], 1), total(sections['TV Shows'], 4)
+
+
+def plex_sections():
+    return {d['title']: d for d in plex_ok('GET', '/library/sections').get('Directory', [])}
+
+
+def seed_plex(args):
+    """Plex settings (no background analysis), the libraries Movies and TV Shows, and a scan
+    until Plex has every file of data/plex/media. Returns the seed data of Plex."""
+    wait_for(plex_ready, 180, 'Plex')
+    for key, value in PLEX_PREFS.items():
+        plex('PUT', '/:/prefs?' + urllib.parse.urlencode({key: value}))  # unknown in other versions: ignored
+    existing = plex_sections()
+    for title, plex_type, scanner, location in PLEX_LIBRARIES:
+        if title not in existing:
+            print('kdev: creating Plex library ' + title)
+            plex_ok('POST', '/library/sections?' + urllib.parse.urlencode({
+                'name': title, 'type': plex_type, 'agent': 'tv.plex.agents.none', 'scanner': scanner,
+                'language': 'xn', 'location': location}))
+    sections = {title: d['key'] for title, d in plex_sections().items() if title in [lib[0] for lib in PLEX_LIBRARIES]}
+    media = os.path.join(DATA, 'plex', 'media')
+    expected = (count_videos(os.path.join(media, 'movies')), count_videos(os.path.join(media, 'shows')))
+    if plex_counts(sections) != expected:
+        print('kdev: Plex scans {} movies and {} episodes'.format(*expected))
+        start = shown = time.time()
+        for key in sections.values():
+            plex_ok('GET', '/library/sections/{}/refresh'.format(key))
+        deadline = start + 300 + sum(expected) / 5
+        while True:
+            time.sleep(2)
+            counts = plex_counts(sections)
+            if counts == expected and not any(d.get('refreshing') for d in plex_sections().values()):
+                break
+            if time.time() > deadline:
+                die('timed out waiting for the Plex scan: {} movies, {} episodes of {}'.format(*counts, expected))
+            if time.time() - shown > 15:
+                print('kdev: Plex has {} movies and {} episodes'.format(*counts))
+                shown = time.time()
+        print('kdev: Plex scan done in {:.0f} s'.format(time.time() - start))
+    identity = plex_ok('GET', '/identity')
+    return {'internal': PLEX_INTERNAL_URL, 'faultproxy': PLEX_FAULTPROXY_URL, 'external': plex_url(''),
+            'machine_identifier': identity['machineIdentifier'], 'name': plex_ok('GET', '/').get('friendlyName'),
+            'version': identity.get('version'), 'libraries': sections,
+            'movies': expected[0], 'episodes': expected[1]}
+
+
+def cmd_plex(args):
+    if not plex_enabled():
+        die('Plex is off; set KDEV_PLEX=1 in .env (or in the instance\'s .env)')
+    status, res = plex(args.method.upper(), args.path)
+    print('HTTP {}'.format(status), file=sys.stderr)
+    if res is not None:
+        print(json.dumps(res, indent=2, ensure_ascii=False) if not isinstance(res, str) else res)
+    sys.exit(0 if status < 300 else 1)
+
+
 def load_profile(addon_id):
     path = os.path.join(ROOT, 'profiles', addon_id + '.py')
     if not os.path.exists(path):
@@ -598,10 +838,24 @@ def apply_profiles(seed, args):
                 profile.started(sys.modules[__name__], seed, args)
 
 def cmd_seed(args):
+    plex_args = [getattr(args, a, None) for a in ('plex_movies', 'plex_shows', 'plex_seasons', 'plex_episodes')]
+    if any(a is not None for a in plex_args) and not plex_enabled():
+        die('--plex-* needs Plex: set KDEV_PLEX=1 in .env (or in the instance\'s .env), then ./kdev up')
+    if plex_args[0:2] == [None, None] and plex_args[2:] != [None, None]:
+        die('--plex-seasons and --plex-episodes go with --plex-shows')
+    if plex_args[1] is not None:
+        args.plex_seasons = plex_args[2] or 1
+        args.plex_episodes = plex_args[3] or 10
     ensure_dirs()
     seed_media()
     seed_music()
     seed = seed_jellyfin()
+    if plex_enabled():
+        seed_plex_media(args)
+        seed['plex'] = seed_plex(args)
+        with open(SEED_FILE, 'w') as f:
+            json.dump(seed, f, indent=2)
+        print('kdev: Plex seeded: {} movies, {} episodes'.format(seed['plex']['movies'], seed['plex']['episodes']))
     apply_profiles(seed, args)
 
 
@@ -922,18 +1176,57 @@ def pool_template():
     return os.path.join(pool_data(), 'kodi-template')
 
 
+def seed_problems(seed):
+    """What a seed.json lacks of what kdev seed writes today and the tests read: the keys, the
+    libraries and a music album. An empty list when nothing is missing. A seed from an older
+    kdev had no libraries and no music, and its pool failed the tests that need them."""
+    problems = ['{}'.format(key) for key in ('admin', 'users', 'libraries', 'items') if key not in seed]
+    problems += ['admin.' + key for key in ('token', 'api_key') if key not in seed.get('admin', {})]
+    problems += ['libraries.' + name for name, _, _ in LIBRARIES if name not in seed.get('libraries', {})]
+    # the music of a seed varies with the kdev it came from: one album of it is enough
+    albums = [album for _, _, _, artist_albums in MUSIC for album, _, _ in artist_albums]
+    if not any(album in seed.get('items', {}) for album in albums):
+        problems.append('items (no music album)')
+    return problems
+
+
+def check_seed(folder, fix):
+    """Die when FOLDER's seed.json is missing or lacks something seed_problems names; FIX says
+    how to get a current one."""
+    path = os.path.join(folder, 'seed.json')
+    if not os.path.exists(path):
+        die('{} holds no seeded environment: {}'.format(folder, fix))
+    with open(path) as f:
+        problems = seed_problems(json.load(f))
+    if problems:
+        die('{} is from an older kdev seed, it lacks {}: {}'.format(path, ', '.join(problems[:6]) +
+                                                                     (', ...' if len(problems) > 6 else ''), fix))
+
+
+def pool_default_source():
+    """Where a pool copies its template from without --from. A pool of its own (KDEV_POOL=NAME)
+    takes the default pool's template when that is seeded: it is the environment the tests are
+    run on and was set up by hand beyond kdev seed (The Matrix with its cast, for one), while
+    data/ of the default environment may be an old seed. The default pool itself, or a pool
+    without one, takes data/."""
+    default = os.path.join(INSTANCES, 'pool', 'data')
+    if POOL != 'pool' and os.path.exists(os.path.join(default, 'seed.json')):
+        return default
+    return os.path.join(ROOT, 'data')
+
+
 def pool_copy_source(source):
-    """Make the pool's template from a seeded kodi-dev data folder."""
-    if not source or not os.path.exists(os.path.join(source, 'seed.json')):
-        die('{} holds no seeded environment: run ./kdev seed there first, or pass --from with '
-            'another data folder'.format(source))
+    """Make the pool's template from a seeded kodi-dev data folder, or from another pool's
+    template (its Kodi profile is kodi-template, not kodi)."""
+    check_seed(source, 'run ./kdev seed there first, or pass --from with another data folder')
     if in_use_by_container(source):
         die('{} is in use by running containers; stop that environment while the pool copies it '
             '(once), or pass --from with another data folder'.format(source))
     print('kdev: copying Jellyfin, media and the Kodi profile from {} as pool template'.format(source))
     copy_tree(os.path.join(source, 'jellyfin', 'config'), os.path.join(pool_data(), 'jellyfin', 'config'))
     copy_tree(os.path.join(source, 'media'), os.path.join(pool_data(), 'media'), link=True)
-    copy_tree(os.path.join(source, 'kodi'), pool_template())
+    kodi = os.path.join(source, 'kodi-template')
+    copy_tree(kodi if os.path.isdir(kodi) else os.path.join(source, 'kodi'), pool_template())
     for pattern in TEMPLATE_SKIP:
         for path in glob.glob(os.path.join(pool_template(), pattern)):
             shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
@@ -1012,7 +1305,9 @@ def pool_up(args):
         n, text = pool_size(mem_available_gb(), os.cpu_count(), pool_running())
         print('kdev: pool size ' + text)
     if not os.path.exists(os.path.join(pool_data(), 'seed.json')):
-        pool_copy_source(args.source)
+        pool_copy_source(args.source or pool_default_source())
+    check_seed(pool_data(), 'make the pool again from a current one: KDEV_POOL={} ./kdev pool remove '
+                            '--yes, then pool up (or --from DIR)'.format(POOL))
     names = ['{}-{}'.format(POOL, k) for k in range(n)]
     mounts = addon_mounts(args.addon) if args.addon else None
     cpus = args.cpus or os.environ.get('KDEV_POOL_CPUS')
@@ -1126,8 +1421,15 @@ def main():
     p = sub.add_parser('reset', help='wipe all data, start and seed from scratch')
     p.add_argument('--yes', action='store_true')
     p.set_defaults(func=cmd_reset)
-    sub.add_parser('seed', help='create test media, Jellyfin users/libraries, apply add-on profile'
-                   ).set_defaults(func=cmd_seed)
+    p = sub.add_parser('seed', help='create test media, Jellyfin users/libraries, apply add-on profile',
+                       description='With KDEV_PLEX=1 also the Plex libraries; --plex-* sets the size of '
+                                   'its synthetic library (exactly that many, more are deleted; '
+                                   'left as it is without them)')
+    p.add_argument('--plex-movies', type=int, metavar='N', help='synthetic Plex movies')
+    p.add_argument('--plex-shows', type=int, metavar='N', help='synthetic Plex shows')
+    p.add_argument('--plex-seasons', type=int, metavar='N', help='seasons per synthetic show (default 1)')
+    p.add_argument('--plex-episodes', type=int, metavar='N', help='episodes per season (default 10)')
+    p.set_defaults(func=cmd_seed)
 
     p = sub.add_parser('pool', help='N independent environments (pool-0 ...) for parallel tests',
                        description='KDEV_POOL=NAME selects a pool of its own (workers NAME-0 ...). '
@@ -1142,9 +1444,10 @@ def main():
     p.add_argument('--cpus', type=float, metavar='N',
                    help='limit each worker\'s Kodi to N cores (also KDEV_POOL_CPUS; up only, '
                         'written with the mounts, so give --skin again)')
-    p.add_argument('--from', dest='source', default=os.path.join(ROOT, 'data'),
+    p.add_argument('--from', dest='source',
                    help='seeded data folder the pool copies its template from on first use '
-                        '(default: data/ of the default environment)')
+                        '(default: a pool of its own takes the default pool\'s template, '
+                        'the default pool data/ of the default environment)')
     p.add_argument('--yes', action='store_true')
     p.set_defaults(func=cmd_pool)
 
@@ -1178,6 +1481,10 @@ def main():
     p.add_argument('path')
     p.add_argument('body', nargs='?', help='JSON body')
     p.set_defaults(func=cmd_jf)
+    p = sub.add_parser('plex', help='call the Plex API (KDEV_PLEX=1), e.g. GET /library/sections')
+    p.add_argument('method')
+    p.add_argument('path')
+    p.set_defaults(func=cmd_plex)
     p = sub.add_parser('user', help='show, enable or disable a Jellyfin test user')
     p.add_argument('name')
     p.add_argument('state', nargs='?', choices=('enable', 'disable'))
