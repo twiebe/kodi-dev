@@ -64,14 +64,19 @@ services:
     restart: unless-stopped
 
   kodi:
+    # KDEV_KODI (kdev) picks the build: 21 Debian's package (Dockerfile), 22 built from a git
+    # tag (Dockerfile.source, KODI_REF); kdev sets KODI_DOCKERFILE, KODI_REF and KODI_IMAGE
     build:
       context: ./kodi
+      dockerfile: ${KODI_DOCKERFILE:-Dockerfile}
       args:
         UID: ${UID:-1000}
         GID: ${GID:-1000}
         DEBIAN_SUITE: ${KODI_DEBIAN_SUITE:-trixie}
         KODI_VERSION: ${KODI_VERSION:-2:21.2*}
-    image: kodi-dev/kodi:${KODI_DEBIAN_SUITE:-trixie}
+        KODI_REF: ${KODI_REF:-}
+        KODI_JOBS: ${KODI_JOBS:-}
+    image: ${KODI_IMAGE:-kodi-dev/kodi:${KODI_DEBIAN_SUITE:-trixie}}
     environment:
       KODI_RESOLUTION: ${KODI_RESOLUTION:-1280x720}
       # Software GL (llvmpipe) rasterizes on one thread per core by default, and nothing throttles

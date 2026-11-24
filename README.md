@@ -1,6 +1,7 @@
 # kodi-dev
 
-Isolated test environment for Kodi add-ons: Kodi 21.2 (Omega) and a Jellyfin
+Isolated test environment for Kodi add-ons: Kodi 21.2 (Omega, or 22 Piers, see
+[Kodi 22](#kodi-22-piers)) and a Jellyfin
 server in Docker, seeded with test media and users, driven from the command
 line with `./kdev`. Everything runs locally and binds to `127.0.0.1` only.
 
@@ -43,6 +44,31 @@ tag, so switching back and forth does not rebuild every time. Only versions a
 Debian suite currently ships are available, and testing moves on: if a build
 fails with "version not found", check with
 `docker run --rm debian:trixie-slim sh -c 'apt-get update -qq; apt-cache madison kodi'`.
+
+### Kodi 22 (Piers)
+
+`KDEV_KODI=22` (in `.env`, an instance's `.env` or the environment) takes Kodi 22
+instead. No current Kodi 22 is packaged anywhere (Debian has 21.3 at most, the
+team-xbmc PPAs stopped in 2024), so its image is built from a git tag of
+xbmc/xbmc (`kodi/Dockerfile.source`, `KODI_REF`, default `22.0rc2-Piers`) and
+tagged `kodi-dev/kodi:<KODI_REF>`, next to the 21 image. The first build takes
+a while (Kodi with its own ffmpeg and SWIG, about a quarter of an hour on 14 cores, 3 GB);
+pass `KODI_JOBS=N` to the build to use fewer. To follow a new tag, set
+`KODI_REF` (or raise the default in `kdev`'s `KODI_BUILDS`) and `./kdev up`.
+
+A pool keeps the Kodi it was made with (`instances/NAME/data/kodi.version`):
+Kodi migrates a profile's libraries to its own version on the first start, and an
+older Kodi cannot read them back. So Kodi 22 gets a pool of its own:
+
+```sh
+KDEV_POOL=k22 KDEV_KODI=22 ./kdev pool up 4 --skin DIR   # then KDEV_POOL=k22 alone
+```
+
+It copies the default pool's template (made with 21); each worker's Kodi 22
+migrates its copy on the first start. `pool up` with another `KDEV_KODI` than
+the pool's stops with a hint, and a worker's `.env` pins its Kodi, so an
+exported `KDEV_KODI` does not start it in the other one. Add-on dependencies
+still come from the Omega repository, which Kodi 22 accepts.
 
 ## Setup
 
