@@ -159,6 +159,41 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(self.setting('lookandfeel.font'), 'Arial')
         self.assertEqual(self.enabled()['resource.language.ja_jp'], 1)
 
+    def test_font_zips_are_installed_by_default(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        make_zip(self.cwd, 'resource.font.nightcity.jp', '0.1.1')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()),
+                         ['resource.font.nightcity.jp', 'skin.nightcity'])
+
+    def test_a_cjk_language_takes_nightcity_fonts_of_its_region(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        make_zip(self.cwd, 'resource.font.nightcity.tc', '0.1.1')
+        for code in ('zh_tw', 'ja'):
+            folder = self.data / 'addons' / 'resource.language.{}'.format('ja_jp' if code == 'ja' else code)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'addon.xml').write_text('<addon/>')
+        result = self.run_script('--skin', 'nightcity', '--lang', 'zh_tw')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.setting('lookandfeel.font'), 'Nightcity all languages TC')
+        # Japanese without the jp add-on: Arial
+        result = self.run_script('--lang', 'ja')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.setting('lookandfeel.font'), 'Arial')
+
+    def test_a_latin_language_keeps_nightcity_fonts_for_all_languages(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        make_zip(self.cwd, 'resource.font.nightcity.sc', '0.1.1')
+        (self.data / 'addons' / 'resource.language.zh_cn').mkdir(parents=True)
+        (self.data / 'addons' / 'resource.language.zh_cn' / 'addon.xml').write_text('<addon/>')
+        self.assertEqual(self.run_script('--lang', 'zh').returncode, 0)
+        self.assertEqual(self.setting('lookandfeel.font'), 'Nightcity all languages SC')
+        lang = make_zip(self.cwd, 'resource.language.de_de', '11.0')
+        result = self.run_script(lang.name, '--lang', 'de')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.setting('lookandfeel.font'), 'Nightcity all languages SC')
+
     def test_a_latin_language_takes_the_default_fonts(self):
         make_zip(self.cwd, 'skin.confuse', '1.0')
         lang = make_zip(self.cwd, 'resource.language.de_de', '11.0')

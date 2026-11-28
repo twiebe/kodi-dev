@@ -3,8 +3,8 @@
 # Kodi.app on a Mac (/Applications, else ~/Applications; KODI_APP=/path/Kodi.app for another one).
 # A running Kodi is asked to quit first; add-on settings (addon_data) stay untouched.
 #
-#   ./install-kodi-addons.sh                 every plugin and skin with a zip in the current directory
-#                                            (plugin.*.zip, skin.*.zip), each from its newest zip: the
+#   ./install-kodi-addons.sh                 every plugin, skin and font with a zip in the current directory
+#                                            (plugin.*.zip, skin.*.zip, resource.font.*.zip), each from its newest zip: the
 #                                            highest version in its addon.xml, compared as Kodi does
 #                                            (1:2.2.0-13 above 3.0, 0.4.93~beta4 below 0.4.93), the
 #                                            latest modification time among equal ones. Id and version
@@ -19,8 +19,11 @@
 #                                            de_de. A language Kodi does not have yet is downloaded
 #                                            from mirrors.kodi.tv for the installed Kodi version.
 #                                            Japanese, Chinese and Korean switch the skin's fonts to
-#                                            Arial (Kodi's own font with those scripts), any other
-#                                            language back to Default. TMDb Helper, when installed,
+#                                            Nightcity's fonts for all languages of their region when
+#                                            its add-on (resource.font.nightcity.jp, .sc, .tc) is
+#                                            installed, else to Arial (Kodi's own font with those
+#                                            scripts); any other language keeps Nightcity's fonts for
+#                                            all languages, else goes back to Default. TMDb Helper, when installed,
 #                                            looks titles up in the same language (English: en-US,
 #                                            TMDb's own).
 #
@@ -173,7 +176,7 @@ for path in sys.argv[1:]:
         print(f'{path} is skipped: {e}', file=sys.stderr)
         continue
     addon, version = names[0].split('/')[0], root.get('version', '0')
-    if not addon.startswith(('plugin.', 'skin.')):
+    if not addon.startswith(('plugin.', 'skin.', 'resource.font.')):
         continue
     key = (version, os.path.getmtime(path))
     if addon in best:
@@ -225,6 +228,33 @@ esac
 set -- ${zips[@]+"${zips[@]}"}
 
 # a setting in guisettings.xml, while Kodi is stopped; Kodi starts with it
+# a setting of guisettings.xml, empty when it is not there
+get_setting() {
+    python3 - "$DATA/userdata/guisettings.xml" "$1" <<'PY' 2>/dev/null || true
+import sys, xml.etree.ElementTree as ET
+setting = next((s for s in ET.parse(sys.argv[1]).getroot().iter('setting') if s.get('id') == sys.argv[2]), None)
+print(setting.text or '' if setting is not None else '')
+PY
+}
+
+# the fontset of Nightcity's fonts for all languages for a language: its region's when that
+# add-on is installed, for Korean any installed one (Hangul is in all); empty without one
+nightcity_fontset() {
+    local regions region
+    case $1 in
+        resource.language.ja_*) regions=jp ;;
+        resource.language.zh_tw|resource.language.zh_hk) regions=tc ;;
+        resource.language.zh_*) regions=sc ;;
+        *) regions="jp sc tc" ;;
+    esac
+    for region in $regions; do
+        if [ -f "$ADDONS/resource.font.nightcity.$region/addon.xml" ]; then
+            echo "Nightcity all languages $(printf %s "$region" | tr "[:lower:]" "[:upper:]")"
+            return
+        fi
+    done
+}
+
 set_setting() {
     local file="$DATA/userdata/guisettings.xml"
     mkdir -p "$DATA/userdata"
@@ -359,7 +389,7 @@ if [ $# -gt 0 ]; then
     done
 else
     shopt -s nullglob
-    candidates=(plugin.*.zip skin.*.zip)
+    candidates=(plugin.*.zip skin.*.zip resource.font.*.zip)
     shopt -u nullglob
     if [ ${#candidates[@]} -gt 0 ]; then
         while IFS="$(printf '\t')" read -r id zip; do
@@ -402,8 +432,12 @@ fi
 if [ -n "$lang" ]; then
     set_setting locale.language "$lang"
     case $lang in
-        resource.language.ja_*|resource.language.zh_*|resource.language.ko_*) font=Arial ;;
-        *) font=Default ;;
+        resource.language.ja_*|resource.language.zh_*|resource.language.ko_*)
+            font=$(nightcity_fontset "$lang")
+            [ -n "$font" ] || font=Arial ;;
+        *)
+            font=$(get_setting lookandfeel.font)
+            case $font in "Nightcity all languages "*) ;; *) font=Default ;; esac ;;
     esac
     set_setting lookandfeel.font "$font"
     echo "Kodi starts in ${lang#resource.language.}, fonts $font"
