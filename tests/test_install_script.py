@@ -110,7 +110,7 @@ class InstallScript(unittest.TestCase):
         renamed = self.cwd / 'plugin.video.jellycon+py3.zip'
         make_zip(self.cwd, 'plugin.video.jellycon', 'renamed').rename(renamed)
         os.utime(renamed, (500, 500))
-        make_zip(self.cwd, 'plugin.video.plexkodiconnect', '3.12.6')
+        make_zip(self.cwd, 'plugin.video.themoviedb.helper', '1:6.20.2-1')
         make_zip(self.cwd, 'script.module.other', '1.0')
         (self.cwd / 'plugin.broken.zip').write_text('not a zip')
         result = self.run_script()
@@ -118,7 +118,7 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(self.version('plugin.video.jellycon'), '1:1.0.2-6~beta1')
         self.assertEqual(self.version('skin.nightcity'), '0.4.93')
         self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()),
-                         ['plugin.video.jellycon', 'plugin.video.plexkodiconnect', 'skin.nightcity'])
+                         ['plugin.video.jellycon', 'plugin.video.themoviedb.helper', 'skin.nightcity'])
         self.assertIn('plugin.broken.zip', result.stderr)
 
     def test_versions_compare_as_kodi_does(self):
