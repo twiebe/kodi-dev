@@ -467,21 +467,88 @@ class SeedProblems(unittest.TestCase):
             self.assertIn('libraries', die.call_args[0][0])
 
 
+class SameSeed(unittest.TestCase):
+    def test_a_worker_of_an_older_template_gets_a_new_copy(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            worker, template = os.path.join(folder, 'w.json'), os.path.join(folder, 't.json')
+            self.assertFalse(kdev.same_seed(worker, template))
+            for path, text in ((worker, '{"a": 1}'), (template, '{"a": 1}')):
+                with open(path, 'w') as f:
+                    f.write(text)
+            self.assertTrue(kdev.same_seed(worker, template))
+            with open(template, 'w') as f:
+                f.write('{"a": 2}')
+            self.assertFalse(kdev.same_seed(worker, template))
+
+
 class PoolDefaultSource(unittest.TestCase):
+    @staticmethod
+    def seeded(folder, seed=SeedProblems.CURRENT):
+        import json
+        os.makedirs(os.path.join(folder, 'instances', 'pool', 'data'))
+        with open(os.path.join(folder, 'instances', 'pool', 'data', 'seed.json'), 'w') as f:
+            json.dump(seed, f)
+        return os.path.join(folder, 'instances', 'pool', 'data')
+
+    def source(self, root, main):
+        with mock.patch.object(kdev, 'ROOT', root), mock.patch.object(kdev, 'main_checkout', return_value=main), \
+                mock.patch.object(kdev, 'POOL', 'edge'):
+            return kdev.pool_default_source()
+
     def test_a_pool_of_its_own_takes_the_default_pools_template(self):
         import tempfile
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
-                mock.patch.object(kdev, 'POOL', 'edge'):
-            os.makedirs(os.path.join(folder, 'pool', 'data'))
-            open(os.path.join(folder, 'pool', 'data', 'seed.json'), 'w').close()
-            self.assertEqual(kdev.pool_default_source(), os.path.join(folder, 'pool', 'data'))
+        with tempfile.TemporaryDirectory() as folder:
+            template = self.seeded(folder)
+            self.assertEqual(self.source(folder, folder), template)
+
+    def test_a_worktree_takes_the_default_pool_of_the_main_checkout(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as main, tempfile.TemporaryDirectory() as worktree:
+            template = self.seeded(main)
+            self.assertEqual(self.source(worktree, main), template)
+
+    def test_an_old_default_pool_is_passed_over(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.seeded(folder, {'admin': {}})
+            self.assertEqual(self.source(folder, folder), os.path.join(folder, 'data'))
 
     def test_without_a_seeded_default_pool_data(self):
         import tempfile
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(kdev, 'INSTANCES', folder), \
-                mock.patch.object(kdev, 'POOL', 'edge'):
-            self.assertEqual(kdev.pool_default_source(), os.path.join(kdev.ROOT, 'data'))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.source(folder, folder), os.path.join(folder, 'data'))
 
     def test_the_default_pool_takes_data(self):
         with mock.patch.object(kdev, 'POOL', 'pool'):
             self.assertEqual(kdev.pool_default_source(), os.path.join(kdev.ROOT, 'data'))
+
+
+class NightcityWorkerSettings(unittest.TestCase):
+    """profiles/skin.nightcity.py: a pool worker starts with every skin setting at its default."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('nightcity_profile', os.path.join(ROOT, 'profiles', 'skin.nightcity.py'))
+        cls.profile = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.profile)
+
+    def test_old_choices_go_back_to_the_defaults(self):
+        text = self.profile.settings_xml('<settings>\n    <setting id="nc.movies.slot3" type="string">unwatched</setting>\n'
+                                         '    <setting id="nc.sortdesc" type="bool">true</setting>\n</settings>\n')
+        self.assertIn('<setting id="nc.movies.slot3" type="string"></setting>', text)
+        self.assertIn('<setting id="nc.sortdesc" type="bool">false</setting>', text)
+
+    def test_every_setting_is_in_the_file_and_the_one_offs_are_done(self):
+        text = self.profile.settings_xml('')
+        for line in ('<setting id="nc.libview.movies" type="string"></setting>',
+                     '<setting id="nc.home.slot12.style" type="string"></setting>',
+                     '<setting id="nc.migrated.unwatched" type="bool">true</setting>',
+                     '<setting id="nc.onboard" type="string">done</setting>'):
+            self.assertIn(line, text)
+
+    def test_other_addons_settings_stay(self):
+        text = self.profile.settings_xml('<settings><setting id="TMDbHelper.Service" type="bool">true</setting>'
+                                         '<setting id="TMDbHelper.Blur.Size" type="string">a &amp; b</setting></settings>')
+        self.assertIn('<setting id="TMDbHelper.Service" type="bool">true</setting>', text)
+        self.assertIn('<setting id="TMDbHelper.Blur.Size" type="string">a &amp; b</setting>', text)

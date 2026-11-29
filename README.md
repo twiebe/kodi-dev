@@ -231,8 +231,11 @@ or server settings on one worker never reach another.
   a music album) and stops with what is missing, before a test run fails on it
   file by file. A seed from an older kdev lacks the libraries and the music.
 - A worker starts as a copy of the template; the add-on profiles sign it in as
-  `tester` on its own Jellyfin. `pool reset` (or `kdev -i pool-K reset --yes`
-  for one worker) copies the template again.
+  `tester` on its own Jellyfin, and their `worker()` hooks set what a worker starts
+  with beyond the copy (`profiles/skin.nightcity.py`: every skin setting at its
+  default, see there). `pool reset` (or `kdev -i pool-K reset --yes` for one
+  worker) copies the template again, and so does `pool up` for a worker whose
+  `seed.json` is not the template's (left over from an older template).
 - Workers have the mounts of the default setup (`.env`, `compose.override.yaml`).
   `--skin DIR` (or `--addon DIR`, repeatable) mounts DIR as the add-on its
   `addon.xml` names, in all workers until the next `pool up` with mounts.
@@ -249,7 +252,9 @@ ports and compose projects. Unset or `1` is the default pool. Every `kdev pool` 
 it, e.g. `KDEV_POOL=e2e ./kdev pool up 4 --skin DIR`. Without `--from` such a pool copies the
 default pool's template (`instances/pool/data`) when it is seeded: that is the environment the
 tests run on, set up beyond `kdev seed` (The Matrix with its cast), while `data/` may hold an
-older seed. A second pool shares the CPU with the
+older seed. In another git worktree of kodi-dev (it has no `instances/pool` of its own) that is
+the default pool of the main checkout. A template whose seed lacks what `pool up` checks is
+passed over. A second pool shares the CPU with the
 first, so give each fewer workers. In another git worktree of kodi-dev pick a name no other
 checkout uses: the compose projects are named after the instance, and only the ports are
 checked across worktrees.

@@ -1249,15 +1249,35 @@ def check_seed(folder, fix):
                                                                      (', ...' if len(problems) > 6 else ''), fix))
 
 
+def main_checkout():
+    """The main git worktree of kodi-dev (ROOT in it, or in a worktree of it): instances/ is not
+    in git, so the default pool's template lives in the main checkout only."""
+    common = subprocess.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], cwd=ROOT,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
+    return os.path.dirname(common) if common.endswith(os.sep + '.git') else ROOT
+
+
+def seed_is_current(folder):
+    path = os.path.join(folder, 'seed.json')
+    try:
+        with open(path) as f:
+            return not seed_problems(json.load(f))
+    except (OSError, ValueError):
+        return False
+
+
 def pool_default_source():
     """Where a pool copies its template from without --from. A pool of its own (KDEV_POOL=NAME)
     takes the default pool's template when that is seeded: it is the environment the tests are
     run on and was set up by hand beyond kdev seed (The Matrix with its cast, for one), while
-    data/ of the default environment may be an old seed. The default pool itself, or a pool
-    without one, takes data/."""
-    default = os.path.join(INSTANCES, 'pool', 'data')
-    if POOL != 'pool' and os.path.exists(os.path.join(default, 'seed.json')):
-        return default
+    data/ of the default environment may be an old seed. In another git worktree of kodi-dev
+    that is the default pool of the main checkout, as long as the worktree has none. The default
+    pool itself, or a pool without one, takes data/."""
+    if POOL != 'pool':
+        for root in dict.fromkeys([ROOT, main_checkout()]):
+            default = os.path.join(root, 'instances', 'pool', 'data')
+            if seed_is_current(default):
+                return default
     return os.path.join(ROOT, 'data')
 
 
@@ -1319,9 +1339,28 @@ def pool_worker_kodi(name, kodi):
     write_file(path, '\n'.join(lines + ['KDEV_KODI=' + kodi]) + '\n')
 
 
+def prepare_worker(seed):
+    """The worker() hooks of the profiles (Kodi is stopped): what a new pool worker starts with
+    beyond its copy of the template, e.g. a skin's settings at their defaults."""
+    for addon_id in profile_ids():
+        profile = load_profile(addon_id)
+        if hasattr(profile, 'worker'):
+            profile.worker(sys.modules[__name__], seed)
+
+
+def same_seed(worker, template):
+    """Whether the worker's seed.json is the template's: a worker left over from an older template
+    (the pool was made again, or its template replaced) holds another library and server."""
+    try:
+        with open(worker, 'rb') as a, open(template, 'rb') as b:
+            return a.read() == b.read()
+    except OSError:
+        return False
+
+
 def pool_worker(name, mounts, fresh, cpus=None):
-    """Write the worker's compose file (MOUNTS None keeps it); with FRESH or on first use give
-    it a new copy of the template."""
+    """Write the worker's compose file (MOUNTS None keeps it); with FRESH, on first use or when
+    the template changed give it a new copy of the template."""
     with on_instance(name):
         compose_file = os.path.join(INSTANCES, name, 'compose.yaml')
         if mounts is not None:
@@ -1330,7 +1369,7 @@ def pool_worker(name, mounts, fresh, cpus=None):
                 write_file(compose_file, text)
             elif os.path.exists(compose_file):
                 os.remove(compose_file)
-        if fresh or not os.path.exists(SEED_FILE):
+        if fresh or not same_seed(SEED_FILE, os.path.join(pool_data(), 'seed.json')):
             compose('down')
             wipe_data()
             ensure_dirs()
@@ -1342,6 +1381,7 @@ def pool_worker(name, mounts, fresh, cpus=None):
                 if os.path.exists(os.path.join(KODI_HOME, path)):
                     os.remove(os.path.join(KODI_HOME, path))
             shutil.copy(os.path.join(pool_data(), 'seed.json'), SEED_FILE)
+            prepare_worker(load_seed())
             # the profiles sign the add-ons in on the worker's own Jellyfin
             compose('up', '-d', 'jellyfin')
             wait_for(jellyfin_ready, 180, 'Jellyfin of ' + name)
