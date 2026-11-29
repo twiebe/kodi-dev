@@ -8,7 +8,9 @@
 #                                            highest version in its addon.xml, compared as Kodi does
 #                                            (1:2.2.0-13 above 3.0, 0.4.93~beta4 below 0.4.93), the
 #                                            latest modification time among equal ones. Id and version
-#                                            come from the zip, not its name.
+#                                            come from the zip, not its name. Not PlexKodiConnect
+#                                            (plugin.video.plexkodiconnect*): it replaces the video
+#                                            library on its first start, so only when its zip is given.
 #   ./install-kodi-addons.sh A.zip [B.zip]   only these zips, any add-on: its id is the folder in the
 #                                            zip that holds addon.xml.
 #   --skin NAME                              also switch Kodi to this skin, with either of the above:
@@ -216,6 +218,10 @@ for path in sys.argv[1:]:
         continue
     addon, version = names[0].split('/')[0], root.get('version', '0')
     if not addon.startswith(('plugin.', 'skin.', 'resource.font.')):
+        continue
+    if addon.startswith('plugin.video.plexkodiconnect'):
+        # PlexKodiConnect replaces the video library on its first start: only when its zip is given
+        print(f'{path} is skipped: PlexKodiConnect only when its zip is given', file=sys.stderr)
         continue
     key = (version, os.path.getmtime(path))
     if addon in best:

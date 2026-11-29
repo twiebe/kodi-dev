@@ -304,6 +304,18 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(guisettings.stat().st_mtime, 1)
 
+    def test_plexkodiconnect_only_when_its_zip_is_given(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        pkc = make_zip(self.cwd, 'plugin.video.plexkodiconnect', '3.12.6')
+        make_zip(self.cwd, 'plugin.video.plexkodiconnect.movies', '3.0')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()), ['skin.nightcity'])
+        self.assertIn('PlexKodiConnect only when its zip is given', result.stderr)
+        result = self.run_script(pkc.name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.data / 'addons' / 'plugin.video.plexkodiconnect').is_dir())
+
     def test_refusals_change_nothing(self):
         make_zip(self.cwd, 'skin.confuse', '1.0')
         for args in (['--lang', 'xyz1'], ['--skin', 'unknown'], ['missing.zip'], ['--skin']):
