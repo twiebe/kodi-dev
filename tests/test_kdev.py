@@ -111,7 +111,7 @@ class Restart(unittest.TestCase):
         self.assertEqual(self.restart([{'100'}, {'200'}]), [])
 
     def test_old_kodi_that_hangs_is_killed(self):
-        hanging = [{'100'}] * 30
+        hanging = [{'100'}] * 200
         self.assertEqual(self.restart(hanging), [('kill', '-KILL', '100')])
 
 

@@ -24,12 +24,12 @@ def rpc(method, params=None):
 
 def main(addons_dir):
     addons_dir = os.path.realpath(addons_dir)
-    for _ in range(120):
+    for _ in range(600):  # two minutes
         try:
             rpc('JSONRPC.Ping')
             break
         except OSError:
-            time.sleep(1)
+            time.sleep(0.2)
     else:
         print('kodi-dev: JSON-RPC not reachable, add-ons not enabled', file=sys.stderr)
         return
