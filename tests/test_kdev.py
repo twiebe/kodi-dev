@@ -552,3 +552,35 @@ class NightcityWorkerSettings(unittest.TestCase):
                                          '<setting id="TMDbHelper.Blur.Size" type="string">a &amp; b</setting></settings>')
         self.assertIn('<setting id="TMDbHelper.Service" type="bool">true</setting>', text)
         self.assertIn('<setting id="TMDbHelper.Blur.Size" type="string">a &amp; b</setting>', text)
+
+
+class PoolRemove(unittest.TestCase):
+    """pool remove deletes the workers; the default pool's template only with --template."""
+
+    def remove(self, pool, template):
+        import argparse
+        import tempfile
+        folder = tempfile.mkdtemp()
+        for name in (pool, pool + '-0'):
+            os.makedirs(os.path.join(folder, name, 'data'))
+            open(os.path.join(folder, name, 'data', 'seed.json'), 'w').close()
+        open(os.path.join(folder, pool + '-0', 'ports.env'), 'w').close()
+        with mock.patch.object(kdev, 'INSTANCES', folder), mock.patch.object(kdev, 'POOL', pool), \
+                mock.patch.object(kdev, 'pool_down'), mock.patch.object(kdev, 'wipe_data'), \
+                mock.patch('builtins.print') as printed:
+            kdev.pool_remove(argparse.Namespace(yes=True, template=template))
+        left = sorted(os.listdir(folder))
+        import shutil
+        shutil.rmtree(folder)
+        return left, ' '.join(str(c) for c in printed.call_args_list)
+
+    def test_the_default_pool_keeps_its_template(self):
+        left, output = self.remove('pool', False)
+        self.assertEqual(left, ['pool'])
+        self.assertIn('--template', output)
+
+    def test_template_deletes_the_default_pools_template_too(self):
+        self.assertEqual(self.remove('pool', True)[0], [])
+
+    def test_a_pool_of_its_own_loses_its_template(self):
+        self.assertEqual(self.remove('edge', False)[0], [])

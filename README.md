@@ -215,7 +215,7 @@ or server settings on one worker never reach another.
 ./kdev -i pool-2 log -g ERROR    # every instance command works on a worker
 ./kdev pool reset                # new copies of the template for all workers
 ./kdev pool down                 # stop, keep data
-./kdev pool remove --yes         # delete the pool with its template and data
+./kdev pool remove --yes         # delete the workers and their data (and the template, see below)
 ```
 
 - On first use the pool copies a seeded data folder (default `data/`, or
@@ -225,7 +225,10 @@ or server settings on one worker never reach another.
   `seed.json`, taken together so the Kodi library matches the server, the
   music library included. That
   environment must be stopped for the copy. To take a newer one, `pool remove
-  --yes` and `pool up --from DIR` again.
+  --yes` and `pool up --from DIR` again; for the default pool `pool remove --yes
+  --template`: without `--template` the default pool keeps its template, the
+  environment every other pool copies (set up by hand, kdev seed cannot make it
+  again). A pool of its own (`KDEV_POOL=NAME`) always loses its template.
 - `pool up` checks the template's `seed.json` against what `kdev seed` writes
   today (admin token and API key, users, the libraries Movies, Shows and Music,
   a music album) and stops with what is missing, before a test run fails on it

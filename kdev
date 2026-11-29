@@ -1423,7 +1423,7 @@ def pool_up(args):
         pool_copy_source(args.source or pool_default_source())
         write_file(pool_kodi_file(), kodi + '\n')
     check_seed(pool_data(), 'make the pool again from a current one: KDEV_POOL={} ./kdev pool remove '
-                            '--yes, then pool up (or --from DIR)'.format(POOL))
+                            '--yes{}, then pool up (or --from DIR)'.format(POOL, ' --template' if POOL == 'pool' else ''))
     names = ['{}-{}'.format(POOL, k) for k in range(n)]
     mounts = addon_mounts(args.addon) if args.addon else None
     cpus = args.cpus or os.environ.get('KDEV_POOL_CPUS')
@@ -1496,16 +1496,24 @@ def pool_status(args):
 
 
 def pool_remove(args):
+    """Delete the pool's workers and, but for the default pool, its template. The default pool's
+    template is the environment the tests run on, set up by hand beyond kdev seed, and every
+    other pool copies it: it goes only with --template."""
     if not args.yes:
         die('this deletes the pool with its workers, template and data; add --yes')
     pool_free_or_die('remove')
     pool_down(args)
-    for name in pool_workers() + [POOL]:
+    keep = POOL == 'pool' and not getattr(args, 'template', False)
+    for name in pool_workers() + ([] if keep else [POOL]):
         folder = os.path.join(INSTANCES, name)
         if os.path.isdir(folder):
             wipe_data(os.path.join(folder, 'data'))
             shutil.rmtree(folder)
-    print('kdev: pool removed')
+    if keep and os.path.exists(os.path.join(pool_data(), 'seed.json')):
+        print('kdev: pool removed, its template kept in {} (the other pools copy it); '
+              'pool remove --yes --template deletes it too'.format(pool_data()))
+    else:
+        print('kdev: pool removed')
 
 
 def cmd_pool(args):
@@ -1554,7 +1562,8 @@ def main():
                        description='KDEV_POOL=NAME selects a pool of its own (workers NAME-0 ...). '
                                    'up [N]: start the pool (N from free memory when omitted, or KDEV_POOL_SIZE); '
                                    'down: stop it, keep data; status: workers, ports, memory; '
-                                   'reset: new copies of the template for all workers; remove --yes: delete it')
+                                   'reset: new copies of the template for all workers; remove --yes: delete it '
+                                   '(the default pool keeps its template without --template)')
     p.add_argument('action', choices=('up', 'down', 'status', 'reset', 'remove'))
     p.add_argument('size', nargs='?', type=int, help='number of workers (up only)')
     p.add_argument('--addon', '--skin', action='append', metavar='DIR',
@@ -1568,6 +1577,8 @@ def main():
                         '(default: a pool of its own takes the default pool\'s template, '
                         'the default pool data/ of the default environment)')
     p.add_argument('--yes', action='store_true')
+    p.add_argument('--template', action='store_true',
+                   help='remove only: delete the default pool\'s template too (other pools always lose theirs)')
     p.set_defaults(func=cmd_pool)
 
     p = sub.add_parser('rpc', help='call a Kodi JSON-RPC method')
