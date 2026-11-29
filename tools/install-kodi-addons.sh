@@ -27,6 +27,9 @@
 #                                            looks titles up in the same language (English: en-US,
 #                                            TMDb's own).
 #
+# An add-on whose installed files already equal its zip, byte for byte, is left alone, and settings
+# and the add-on database are only written where they change: no writes for nothing.
+#
 # Kodi registers an add-on it finds on disk as disabled, so every add-on installed here is enabled
 # in Kodi's add-on database as well.
 #
@@ -72,8 +75,44 @@ stop_kodi() {
     exit 1
 }
 
+# whether the installed copy of an add-on holds exactly the files of its zip, byte for byte;
+# Python's caches (__pycache__, .pyc) that Kodi writes next to an add-on's code do not count
+addon_matches() {
+    [ -d "$ADDONS/$1" ] || return 1
+    python3 - "$ADDONS/$1" "$1" "$2" <<'PY'
+import os, sys, zipfile, zlib
+folder, addon_id, zip_path = sys.argv[1:4]
+prefix = addon_id + '/'
+with zipfile.ZipFile(zip_path) as z:
+    wanted = {i.filename[len(prefix):]: i for i in z.infolist()
+              if i.filename.startswith(prefix) and not i.is_dir() and i.filename != prefix}
+on_disk = set()
+for root, dirs, names in os.walk(folder):
+    dirs[:] = [d for d in dirs if d != '__pycache__']
+    for name in names:
+        if not name.endswith('.pyc'):
+            on_disk.add(os.path.relpath(os.path.join(root, name), folder).replace(os.sep, '/'))
+if on_disk != set(wanted):
+    sys.exit(1)
+for name, info in wanted.items():
+    path = os.path.join(folder, name)
+    if os.path.getsize(path) != info.file_size:
+        sys.exit(1)
+    crc = 0
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            crc = zlib.crc32(block, crc)
+    if crc != info.CRC:
+        sys.exit(1)
+PY
+}
+
 install_addon() {
     local id=$1 zip=$2 tmp
+    if addon_matches "$id" "$zip"; then
+        echo "$id is up to date with $zip"
+        return 0
+    fi
     tmp=$(mktemp -d "$DATA/.install.XXXXXX")
     python3 -m zipfile -e "$zip" "$tmp"
     if [ ! -f "$tmp/$id/addon.xml" ]; then
@@ -268,6 +307,8 @@ else:
     root = ET.Element('settings', version='2')
     tree = ET.ElementTree(root)
 setting = next((s for s in root.iter('setting') if s.get('id') == key), None)
+if setting is not None and setting.text == value and setting.get('default') is None:
+    sys.exit(0)  # already so: no write
 if setting is None:
     setting = ET.SubElement(root, 'setting', id=key)
 setting.attrib.pop('default', None)  # marked as Kodi's default, the value would not count
@@ -306,11 +347,13 @@ else:
     root = ET.Element('settings', version='2')
     tree = ET.ElementTree(root)
 setting = next((s for s in root.iter('setting') if s.get('id') == 'language'), None)
-if setting is None:
-    setting = ET.SubElement(root, 'setting', id='language')
-setting.attrib.pop('default', None)
-setting.text = str(languages.index(wanted))
-tree.write(path, encoding='utf-8')
+value = str(languages.index(wanted))
+if setting is None or setting.text != value or setting.get('default') is not None:
+    if setting is None:
+        setting = ET.SubElement(root, 'setting', id='language')
+    setting.attrib.pop('default', None)
+    setting.text = value
+    tree.write(path, encoding='utf-8')
 print('TMDb Helper looks up in {}'.format(wanted))
 PY
 }
@@ -325,9 +368,14 @@ if not dbs:
 con = sqlite3.connect(dbs[-1])
 now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 for addon in ids:
-    if con.execute('UPDATE installed SET enabled=1, disabledReason=0 WHERE addonID=?', (addon,)).rowcount == 0:
+    row = con.execute('SELECT enabled, disabledReason FROM installed WHERE addonID=?', (addon,)).fetchone()
+    if row is None:
         con.execute('INSERT INTO installed(addonID, enabled, installDate) VALUES(?, 1, ?)', (addon, now))
-con.commit()
+    elif tuple(row) != (1, 0):
+        con.execute('UPDATE installed SET enabled=1, disabledReason=0 WHERE addonID=?', (addon,))
+if con.in_transaction:  # only when something changed
+    con.commit()
+con.close()
 PY
 }
 

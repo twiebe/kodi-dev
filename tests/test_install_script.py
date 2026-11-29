@@ -257,6 +257,53 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.data / 'userdata' / 'addon_data').exists())
 
+    def test_an_unchanged_addon_stays_untouched(self):
+        zip_path = make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        self.assertEqual(self.run_script().returncode, 0)
+        addon_xml = self.data / 'addons' / 'skin.nightcity' / 'addon.xml'
+        cache = self.data / 'addons' / 'skin.nightcity' / '__pycache__'
+        cache.mkdir()
+        (cache / 'x.cpython-311.pyc').write_bytes(b'cache')
+        os.utime(addon_xml, (1, 1))
+        db_before = self.db.stat().st_mtime_ns
+        guisettings = self.data / 'userdata' / 'guisettings.xml'
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('skin.nightcity is up to date', result.stdout)
+        self.assertEqual(addon_xml.stat().st_mtime, 1)
+        self.assertTrue((cache / 'x.cpython-311.pyc').exists())
+        self.assertEqual(self.db.stat().st_mtime_ns, db_before)
+        self.assertFalse(guisettings.exists())
+        self.assertIn(self.started, result.stdout)
+
+    def test_a_changed_zip_of_the_same_version_is_installed(self):
+        zip_path = make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        self.assertEqual(self.run_script().returncode, 0)
+        with zipfile.ZipFile(zip_path, 'a') as z:
+            z.writestr('skin.nightcity/new.xml', '<new/>')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Installed', result.stdout)
+        self.assertTrue((self.data / 'addons' / 'skin.nightcity' / 'new.xml').exists())
+
+    def test_a_file_the_zip_lacks_makes_it_install_again(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.4.110')
+        self.assertEqual(self.run_script().returncode, 0)
+        stray = self.data / 'addons' / 'skin.nightcity' / 'old.xml'
+        stray.write_text('<old/>')
+        result = self.run_script()
+        self.assertIn('Installed', result.stdout)
+        self.assertFalse(stray.exists())
+
+    def test_a_setting_already_so_is_not_written(self):
+        make_zip(self.cwd, 'skin.confuse', '1.0')
+        self.assertEqual(self.run_script('--skin', 'confuse').returncode, 0)
+        guisettings = self.data / 'userdata' / 'guisettings.xml'
+        os.utime(guisettings, (1, 1))
+        result = self.run_script('--skin', 'confuse')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(guisettings.stat().st_mtime, 1)
+
     def test_refusals_change_nothing(self):
         make_zip(self.cwd, 'skin.confuse', '1.0')
         for args in (['--lang', 'xyz1'], ['--skin', 'unknown'], ['missing.zip'], ['--skin']):
