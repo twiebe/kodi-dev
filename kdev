@@ -94,6 +94,37 @@ MUSIC = [
 ]
 MUSIC_FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 
+# Extra test data, `kdev seed --extras [SET,...]`: nfo files and hard links to the clip of Kdev
+# Alpha, no video of its own. The sets:
+# pool   what the default pool's template holds beyond the base seed and the e2e tests of the
+#        skin and of Jellybear read: Bulk (1000 movies with genres, studios, a tag and five
+#        actors each), BulkShows (40 shows of 2 seasons of 10 episodes), The Matrix in Movies
+#        and Breaking Bad (S01E01-03) in Shows, with the ids TMDb Helper looks them up by
+# mixed  the libraries Mixed (no content type: films, a DVD and a Blu-ray folder, loose clips)
+#        and Home (home videos), first made by hand on a Jellybear worker
+EXTRA_SETS = ('pool', 'mixed')
+EXTRA_DEFAULT = ('pool',)
+EXTRA_CLIP = 'movies/Kdev Alpha (2001)/Kdev Alpha (2001).mkv'
+EXTRA_BULK_MOVIES = 1000
+EXTRA_BULK_SHOWS, EXTRA_BULK_SEASONS, EXTRA_BULK_EPISODES = 40, 2, 10
+EXTRA_ACTORS = 400  # Actor 0 .. Actor 399, five in a row per title
+# (set, name, collection type ('' is Jellyfin's mixed content), folder in the container)
+EXTRA_LIBRARIES = (('pool', 'Bulk', 'movies', '/media/bulk'),
+                   ('pool', 'BulkShows', 'tvshows', '/media/bulkshows'),
+                   ('mixed', 'Mixed', '', '/media/mixed'),
+                   ('mixed', 'Home', 'homevideos', '/media/home'))
+# Libraries Jellyfin for Kodi leaves alone: it syncs no home videos, and Mixed is for browsing
+KODI_NO_SYNC = ('Mixed', 'Home')
+LINK = object()  # in extra_media(): a hard link to EXTRA_CLIP
+MIXED_FILES = ('Dolby-Trailer-A.mkv', 'Dolby-Atmos-trailer.mkv', 'clips/Clip-B.mkv',
+               'trailers/Dolby-Vision-Demo.mkv', 'Dolby/Dolby Atmos - Amaze Trailer.mkv',
+               'Dolby/Dolby Atmos - Audio.mkv', 'Dolby/Dolby Atmos - Unfold.mkv',
+               'Dolby/Dolby Vision - Amaze.mkv', 'Dolby/Dolby Vision - Leaf.mkv',
+               'BD Demo/BDMV/STREAM/00000.m2ts', 'DVD Demo/VIDEO_TS/VTS_01_1.VOB')
+MIXED_EMPTY = ('DVD Demo/VIDEO_TS/VIDEO_TS.IFO', 'DVD Demo/VIDEO_TS/VTS_01_0.IFO')
+MIXED_DIRS = ('BD Demo/BDMV/CLIPINF', 'BD Demo/BDMV/PLAYLIST')
+HOME_FILES = ('Beach.mkv', 'sub/Party.mkv')
+
 
 def read_env(path):
     values = {}
@@ -347,7 +378,8 @@ def wait_for(check, timeout, what):
 # --- environment lifecycle --------------------------------------------------
 
 def ensure_dirs():
-    paths = ['kodi', 'jellyfin/config', 'jellyfin/cache', 'media', 'faults']
+    # kodi/addons too: Docker would make it, as root, for the add-on mounts in it
+    paths = ['kodi/addons', 'jellyfin/config', 'jellyfin/cache', 'media', 'faults']
     if plex_enabled():
         paths += ['plex/config', 'plex/transcode', 'plex/media/movies', 'plex/media/shows']
     for path in paths:
@@ -559,7 +591,118 @@ def seed_music():
             '-c', ' && '.join(shlex.join(c) for c in commands))
 
 
-def seed_jellyfin():
+def parse_extras(value):
+    """The sets of `--extras [SET,...]`: none without the option, the default set without a value."""
+    if value is None:
+        return ()
+    sets = tuple(s for s in value.split(',') if s) or EXTRA_DEFAULT
+    unknown = [s for s in sets if s not in EXTRA_SETS]
+    if unknown:
+        die('unknown --extras set {}, known: {}'.format(', '.join(unknown), ', '.join(EXTRA_SETS)))
+    return sets
+
+
+def nfo(tag, body):
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<{0}>{1}</{0}>\n'.format(tag, body)
+
+
+def actors(first):
+    return ''.join('<actor><name>Actor {}</name><role>Role {}</role></actor>'.format(
+        (first + k) % EXTRA_ACTORS, k) for k in range(5))
+
+
+def extra_media(sets):
+    """{path below media/: content} of the extra SETS: a file's text, or LINK for a hard link to
+    EXTRA_CLIP. Folders without files are in extra_dirs()."""
+    files = {}
+    if 'pool' in sets:
+        for i in range(EXTRA_BULK_MOVIES):
+            name = 'Bulk {:04d} ({})'.format(i, 1950 + i % 70)
+            files['bulk/{0}/{0}.mkv'.format(name)] = LINK
+            files['bulk/{0}/{0}.nfo'.format(name)] = nfo('movie', (
+                '<title>Bulk {:04d}</title><year>{}</year><genre>Drama</genre><genre>G{}</genre>'
+                '<studio>Studio {}</studio><tag>T{}</tag><plot>Bulk test movie {}.</plot>{}').format(
+                i, 1950 + i % 70, i % 20, i % 30, i % 10, i, actors(3 * i)))
+        for s in range(EXTRA_BULK_SHOWS):
+            show = 'BulkShow {:02d}'.format(s)
+            files['bulkshows/{}/tvshow.nfo'.format(show)] = nfo('tvshow', (
+                '<title>{}</title><year>{}</year><genre>Comedy</genre><plot>Bulk show {}.</plot>{}').format(
+                show, 1990 + s, s, actors(3 * s)))
+            for season in range(1, EXTRA_BULK_SEASONS + 1):
+                for e in range(1, EXTRA_BULK_EPISODES + 1):
+                    path = 'bulkshows/{0}/Season {1:02d}/{0} S{1:02d}E{2:02d}'.format(show, season, e)
+                    files[path + '.mkv'] = LINK
+                    files[path + '.nfo'] = nfo('episodedetails', (
+                        '<title>Episode {0}</title><season>{1}</season><episode>{0}</episode>'
+                        '<plot>Ep.</plot>{2}').format(e, season, actors(3 * (100 * s + e))))
+        # titles TMDb Helper finds by their ids, so the skin's cast, crew and ratings fill
+        files['movies/The Matrix (1999)/The Matrix (1999).mkv'] = LINK
+        files['movies/The Matrix (1999)/The Matrix (1999).nfo'] = nfo('movie', (
+            '<title>The Matrix</title><year>1999</year><plot>A hacker learns what the Matrix is.</plot>'
+            '<uniqueid type="imdb" default="true">tt0133093</uniqueid><uniqueid type="tmdb">603</uniqueid>'))
+        files['shows/Breaking Bad/tvshow.nfo'] = nfo('tvshow', (
+            '<title>Breaking Bad</title><year>2008</year><plot>A chemistry teacher turns to making meth.</plot>'
+            '<uniqueid type="tmdb" default="true">1396</uniqueid><uniqueid type="imdb">tt0903747</uniqueid>'
+            '<uniqueid type="tvdb">81189</uniqueid>'))
+        for e, title in enumerate(('Pilot', "Cat's in the Bag...", "...And the Bag's in the River"), 1):
+            path = 'shows/Breaking Bad/Season 01/Breaking Bad S01E{:02d}'.format(e)
+            files[path + '.mkv'] = LINK
+            files[path + '.nfo'] = nfo('episodedetails', (
+                '<title>{}</title><season>1</season><episode>{}</episode>'
+                '<plot>Episode {} of Breaking Bad.</plot>').format(title, e, e))
+    if 'mixed' in sets:
+        files.update(('mixed/' + rel, LINK) for rel in MIXED_FILES)
+        files.update(('mixed/' + rel, '') for rel in MIXED_EMPTY)
+        files.update(('home/' + rel, LINK) for rel in HOME_FILES)
+    return files
+
+
+def extra_dirs(sets):
+    return ['mixed/' + rel for rel in MIXED_DIRS] if 'mixed' in sets else []
+
+
+def seed_extra_media(sets):
+    """Write the extra files that are missing or differ; a video that is there stays."""
+    media = os.path.join(DATA, 'media')
+    clip = os.path.join(media, EXTRA_CLIP)
+    written = 0
+    for rel, content in extra_media(sets).items():
+        path = os.path.join(media, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if content is LINK:
+            if not os.path.exists(path):
+                try:
+                    os.link(clip, path)
+                except OSError:
+                    # too many links to one file (a long-lived pool's clip has 65535) or another
+                    # file system: a copy, and the next ones link to it
+                    shutil.copyfile(clip, path)
+                    clip = path
+                written += 1
+            continue
+        if os.path.exists(path):
+            with open(path) as f:
+                if f.read() == content:
+                    continue
+        with open(path, 'w') as f:
+            f.write(content)
+        written += 1
+    for rel in extra_dirs(sets):
+        os.makedirs(os.path.join(media, rel), exist_ok=True)
+    print('kdev: extras {}: {} files written'.format(','.join(sets), written))
+
+
+def extra_counts(sets):
+    """{library: (item type, count)} Jellyfin has once it scanned the extras of SETS. Mixed and
+    Home have none: what Jellyfin makes of their files (films, folders, videos) is its own call."""
+    counts = {}
+    if 'pool' in sets:
+        counts['Bulk'] = ('Movie', EXTRA_BULK_MOVIES)
+        counts['BulkShows'] = ('Episode', EXTRA_BULK_SHOWS * EXTRA_BULK_SEASONS * EXTRA_BULK_EPISODES)
+    return counts
+
+
+def seed_jellyfin(extras=()):
     status, info = jf('GET', '/System/Info/Public')
     if status != 200:
         die('Jellyfin not reachable (HTTP {})'.format(status))
@@ -597,25 +740,44 @@ def seed_jellyfin():
         'EnableRealtimeMonitor': False,
         'TypeOptions': [{'Type': t, 'MetadataFetchers': [], 'ImageFetchers': []}
                         for t in ('Movie', 'Series', 'Season', 'Episode', 'MusicArtist', 'MusicAlbum', 'Audio')]}}
-    for lib_name, ctype, path in LIBRARIES:
+    extra_libraries = [(name, ctype, path) for s, name, ctype, path in EXTRA_LIBRARIES if s in extras]
+    for lib_name, ctype, path in list(LIBRARIES) + extra_libraries:
         if lib_name not in folders:
             print('kdev: creating library ' + lib_name)
-            query = urllib.parse.urlencode({'name': lib_name, 'collectionType': ctype,
-                                            'paths': path, 'refreshLibrary': 'true'})
-            jf_ok('POST', '/Library/VirtualFolders?' + query, no_fetchers, token=token)
+            query = {'name': lib_name, 'paths': path, 'refreshLibrary': 'true'}
+            if ctype:  # none: mixed content
+                query['collectionType'] = ctype
+            options = dict(no_fetchers['LibraryOptions'])
+            if (lib_name, ctype, path) in extra_libraries:
+                # as in the template: no chapter pictures of the same clip a thousand times
+                options.update(EnableChapterImageExtraction=False, ExtractChapterImagesDuringLibraryScan=False)
+            jf_ok('POST', '/Library/VirtualFolders?' + urllib.parse.urlencode(query),
+                  {'LibraryOptions': options}, token=token)
 
-    expected = len(MEDIA)
+    expected = len(MEDIA) + (4 if 'pool' in extras else 0)  # The Matrix, Breaking Bad S01E01-03
     expected_music = len(music_tracks())
 
+    def count(query):
+        return jf_ok('GET', '/Items?Recursive=true&Limit=0&' + query, token=token)['TotalRecordCount']
+
     def scanned():
-        res = jf_ok('GET', '/Items?Recursive=true&IncludeItemTypes=Movie,Episode', token=token)
-        music = jf_ok('GET', '/Items?Recursive=true&IncludeItemTypes=Audio', token=token)
-        return res['TotalRecordCount'] >= expected and music['TotalRecordCount'] >= expected_music
+        if count('IncludeItemTypes=Movie,Episode&ParentId={}'.format(ids['Movies'])) + \
+                count('IncludeItemTypes=Movie,Episode&ParentId={}'.format(ids['Shows'])) < expected:
+            return False
+        if count('IncludeItemTypes=Audio') < expected_music:
+            return False
+        for lib_name, _, _ in extra_libraries:
+            types, number = extra_counts(extras).get(lib_name, ('', 1))
+            if count('ParentId={}'.format(ids[lib_name]) + ('&IncludeItemTypes=' + types if types else '')) < number:
+                return False
+        return True
+    ids = {f['Name']: f['ItemId'] for f in jf_ok('GET', '/Library/VirtualFolders', token=token)}
     if not scanned():
         jf_ok('POST', '/Library/Refresh', token=token)
-        wait_for(scanned, 300, 'library scan')
-    seed['libraries'] = {f['Name']: f['ItemId'] for f in jf_ok('GET', '/Library/VirtualFolders', token=token)
-                         if f['Name'] in [lib[0] for lib in LIBRARIES]}
+        wait_for(scanned, 900, 'library scan')
+    # the extras an earlier seed --extras made stay in seed.json when a plain seed runs again
+    known = [lib[0] for lib in LIBRARIES] + [lib[1] for lib in EXTRA_LIBRARIES]
+    seed['libraries'] = {name: item_id for name, item_id in ids.items() if name in known}
     items = jf_ok('GET', '/Items?Recursive=true&IncludeItemTypes=Movie,Series,Episode,MusicAlbum',
                   token=token)['Items']
     seed['items'] = {i['Name'] if i['Type'] != 'Episode' else '{} {}'.format(i['SeriesName'], i['Name']): i['Id']
@@ -892,10 +1054,13 @@ def cmd_seed(args):
     if plex_args[1] is not None:
         args.plex_seasons = plex_args[2] or 1
         args.plex_episodes = plex_args[3] or 10
+    extras = parse_extras(getattr(args, 'extras', None))
     ensure_dirs()
     seed_media()
     seed_music()
-    seed = seed_jellyfin()
+    if extras:
+        seed_extra_media(extras)
+    seed = seed_jellyfin(extras)
     if plex_enabled():
         seed_plex_media(args)
         seed['plex'] = seed_plex(args)
@@ -1556,6 +1721,9 @@ def main():
     p.add_argument('--plex-shows', type=int, metavar='N', help='synthetic Plex shows')
     p.add_argument('--plex-seasons', type=int, metavar='N', help='seasons per synthetic show (default 1)')
     p.add_argument('--plex-episodes', type=int, metavar='N', help='episodes per season (default 10)')
+    p.add_argument('--extras', nargs='?', const='', metavar='SET,...',
+                   help='extra test data too: pool (default: Bulk, BulkShows, The Matrix, Breaking Bad), '
+                        'mixed (the libraries Mixed and Home)')
     p.set_defaults(func=cmd_seed)
 
     p = sub.add_parser('pool', help='N independent environments (pool-0 ...) for parallel tests',

@@ -197,6 +197,59 @@ class MusicLibrary(unittest.TestCase):
         self.assertIn('-frames:v', image)
 
 
+class Extras(unittest.TestCase):
+    """kdev seed --extras: the default pool's template data, written again from nfo files."""
+
+    def test_sets(self):
+        self.assertEqual(kdev.parse_extras(None), ())
+        self.assertEqual(kdev.parse_extras(''), ('pool',))
+        self.assertEqual(kdev.parse_extras('pool,mixed'), ('pool', 'mixed'))
+        with self.assertRaises(SystemExit):
+            kdev.parse_extras('bulk')
+
+    def test_pool_set_as_the_tests_read_it(self):
+        files = kdev.extra_media(('pool',))
+        movies = [rel for rel in files if rel.startswith('bulk/') and rel.endswith('.mkv')]
+        self.assertEqual(len(movies), 1000)
+        self.assertEqual(movies[0], 'bulk/Bulk 0000 (1950)/Bulk 0000 (1950).mkv')
+        self.assertIn('bulk/Bulk 0999 (1969)/Bulk 0999 (1969).mkv', files)
+        bulk = files['bulk/Bulk 0031 (1981)/Bulk 0031 (1981).nfo']
+        for part in ('<genre>Drama</genre><genre>G11</genre>', '<studio>Studio 1</studio>', '<tag>T1</tag>'):
+            self.assertIn(part, bulk)
+        self.assertEqual(bulk.count('<actor>'), 5)
+        episodes = [rel for rel in files if rel.startswith('bulkshows/') and rel.endswith('.mkv')]
+        self.assertEqual(len(episodes), 800)
+        self.assertIn('<uniqueid type="tmdb">603</uniqueid>', files['movies/The Matrix (1999)/The Matrix (1999).nfo'])
+        self.assertIn('<uniqueid type="tvdb">81189</uniqueid>', files['shows/Breaking Bad/tvshow.nfo'])
+        self.assertIs(files['shows/Breaking Bad/Season 01/Breaking Bad S01E03.mkv'], kdev.LINK)
+
+    def test_actors_wrap_around(self):
+        self.assertIn('<name>Actor 399</name><role>Role 1</role><', kdev.actors(398))
+        self.assertIn('<name>Actor 0</name><role>Role 2</role>', kdev.actors(398))
+
+    def test_mixed_set_without_nfo(self):
+        files = kdev.extra_media(('mixed',))
+        self.assertFalse(any(rel.endswith('.nfo') for rel in files))
+        self.assertEqual(files['mixed/DVD Demo/VIDEO_TS/VIDEO_TS.IFO'], '')
+        self.assertIs(files['home/sub/Party.mkv'], kdev.LINK)
+        self.assertEqual(kdev.extra_dirs(('pool',)), [])
+
+    def test_writes_once_and_links_the_clip(self):
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as data, mock.patch.object(kdev, 'DATA', data):
+            clip = os.path.join(data, 'media', kdev.EXTRA_CLIP)
+            os.makedirs(os.path.dirname(clip))
+            with open(clip, 'w') as f:
+                f.write('clip')
+            for written in (15, 0):
+                with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                    kdev.seed_extra_media(('mixed',))
+                self.assertIn(' {} files written'.format(written), out.getvalue())
+            self.assertEqual(os.stat(os.path.join(data, 'media', 'home', 'Beach.mkv')).st_ino, os.stat(clip).st_ino)
+            self.assertTrue(os.path.isdir(os.path.join(data, 'media', 'mixed', 'BD Demo', 'BDMV', 'PLAYLIST')))
+
+
 class JellyfinProfile(unittest.TestCase):
     """profiles/plugin.video.jellyfin.py: no first start dialogs, kdev syncs the libraries."""
 
@@ -209,6 +262,10 @@ class JellyfinProfile(unittest.TestCase):
 
     def test_nothing_synced_yet(self):
         self.assertEqual(self.profile.libraries_to_sync({}, {'Music': 'u3'}), ['u3'])
+
+    def test_mixed_and_home_stay_out_of_kodis_library(self):
+        libraries = {'Bulk': 'b1', 'Mixed': 'x2', 'Home': 'h3'}
+        self.assertEqual(self.profile.libraries_to_sync({}, libraries, kdev.KODI_NO_SYNC), ['b1'])
 
     def test_one_sync_for_all_libraries(self):
         # Kodi splits builtin parameters at commas: the id list goes URL encoded

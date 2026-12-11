@@ -83,9 +83,21 @@ The add-on folder must contain an `addon.xml`. JellyCon generates it:
 
 Start over from nothing: `./kdev reset --yes` (deletes `data/`).
 
-### Test data
+## Test data
 
-`./kdev seed` is idempotent and writes everything it created to `data/seed.json`.
+Two steps, both idempotent: run them again and they add what is missing and
+leave the rest (other media, libraries, played state) alone.
+
+```sh
+./kdev seed                     # base: users, Movies, Shows, Music
+./kdev seed --extras            # base plus the extras of the default pool's template
+./kdev seed --extras pool,mixed # and the libraries Mixed and Home
+./kdev -i NAME seed --extras    # the same on an instance
+```
+
+### Base seed
+
+`./kdev seed` writes everything it created to `data/seed.json`.
 
 - Jellyfin admin `admin` / `admin`, an API key `kodi-dev` for scripts
 - Users `tester` / `tester` and `nopass` (no password)
@@ -111,6 +123,51 @@ Start over from nothing: `./kdev reset --yes` (deletes `data/`).
 - With Jellyfin for Kodi in the Kodi profile and Kodi running, the seed syncs
   the three libraries into Kodi's library (`MyVideos*.db`, `MyMusic*.db`),
   see below.
+
+### Extras
+
+`./kdev seed --extras [SET,...]` runs the base seed and adds the sets named
+(`pool` without a name). Extras are `.nfo` files and hard links to the clip of
+Kdev Alpha, so they take no video of their own and no ffmpeg run; metadata
+comes from the `.nfo` files only. `extra_media()` in `kdev` has them all.
+
+- `pool`: what the default pool's template holds beyond the base seed, and
+  what the e2e tests of Jellybear and Nightcity read.
+  - Library `Bulk` (`media/bulk`): 1000 movies `Bulk 0000 (1950)` to
+    `Bulk 0999 (1969)`, year 1950 + n mod 70, genres `Drama` and `G<n mod 20>`,
+    studio `Studio <n mod 30>`, tag `T<n mod 10>`, five actors `Actor <k>` with
+    roles `Role 0` to `Role 4` (400 actors in all, k from 3n on). Jellybear's
+    big folder and filter tests open it.
+  - Library `BulkShows` (`media/bulkshows`): 40 shows `BulkShow 00` to `39`,
+    genre `Comedy`, two seasons of ten episodes each, five actors per show and
+    per episode.
+  - `The Matrix (1999)` in `Movies` and `Breaking Bad` (S01E01-03) in `Shows`,
+    with their IMDb, TMDb (and TVDB) ids, so TMDb Helper finds them: cast,
+    crew and ratings come from TMDb online, kdev stores none.
+- `mixed`: libraries Jellyfin for Kodi does not sync, for browsing by hand.
+  - `Mixed` (`media/mixed`, no content type): loose clips, `Dolby/` with five,
+    `clips/` and `trailers/`, a Blu-ray folder (`BD Demo/BDMV`) and a DVD folder
+    (`DVD Demo/VIDEO_TS`, empty `.IFO` files).
+  - `Home` (`media/home`, home videos): `Beach.mkv` and `sub/Party.mkv`.
+
+The extra libraries go into `seed.json` (`libraries`) with the base ones, and
+a plain `./kdev seed` keeps them there. With Jellyfin for Kodi in the Kodi
+profile and Kodi running, its sync takes in Bulk and BulkShows as well, not
+Mixed and Home. On a fresh instance `seed --extras pool,mixed` took about
+three minutes, the base clips and Jellyfin's scan included.
+
+A new default pool from scratch:
+
+```sh
+./kdev up && ./kdev seed --extras     # then the add-ons a test suite needs, e.g. the
+                                      # skin's tools/kodidev_setup.py
+./kdev down
+./kdev pool up --from data            # the template is a copy of data/
+```
+
+Not in the extras: what an add-on's own tools add to a worker (Jellybear's
+`Music Videos` and `Scratch` libraries), and what tests leave behind in a
+template they ran on.
 
 ### Add-on profiles
 
@@ -227,8 +284,9 @@ or server settings on one worker never reach another.
   environment must be stopped for the copy. To take a newer one, `pool remove
   --yes` and `pool up --from DIR` again; for the default pool `pool remove --yes
   --template`: without `--template` the default pool keeps its template, the
-  environment every other pool copies (set up by hand, kdev seed cannot make it
-  again). A pool of its own (`KDEV_POOL=NAME`) always loses its template.
+  environment every other pool copies (`kdev seed --extras` makes its media
+  and libraries again, see [Extras](#extras), not its add-ons). A pool of its
+  own (`KDEV_POOL=NAME`) always loses its template.
 - `pool up` checks the template's `seed.json` against what `kdev seed` writes
   today (admin token and API key, users, the libraries Movies, Shows and Music,
   a music album) and stops with what is missing, before a test run fails on it
@@ -254,7 +312,7 @@ of its own, with workers `NAME-0`, `NAME-1`, ..., its own template in `instances
 ports and compose projects. Unset or `1` is the default pool. Every `kdev pool` command takes
 it, e.g. `KDEV_POOL=e2e ./kdev pool up 4 --skin DIR`. Without `--from` such a pool copies the
 default pool's template (`instances/pool/data`) when it is seeded: that is the environment the
-tests run on, set up beyond `kdev seed` (The Matrix with its cast), while `data/` may hold an
+tests run on, with the extras of `kdev seed --extras` (Bulk, The Matrix), while `data/` may hold an
 older seed. In another git worktree of kodi-dev (it has no `instances/pool` of its own) that is
 the default pool of the main checkout. A template whose seed lacks what `pool up` checks is
 passed over. A second pool shares the CPU with the

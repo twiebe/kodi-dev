@@ -10,7 +10,8 @@ dropped. kdev runs it while Kodi is stopped. The token is requested with the
 DeviceId the add-on itself sends (its jellyfin_guid file).
 
 started() runs once Kodi is up again: it syncs the seeded libraries (Movies,
-Shows, Music) the add-on does not sync yet into Kodi's library, the way
+Shows, Music and the extras Bulk and BulkShows, not Mixed and Home) the add-on
+does not sync yet into Kodi's library, the way
 "Add libraries" in the add-on does, and waits until that is done.
 """
 import json
@@ -78,10 +79,11 @@ def seed(kdev, seed_data, args):
     print('kdev: Jellyfin for Kodi signed in as {} against {}'.format(user_name, address))
 
 
-def libraries_to_sync(sync, libraries):
-    """Ids of LIBRARIES ({name: id}) not in the add-on's sync state SYNC (sync.json) yet."""
+def libraries_to_sync(sync, libraries, skip=()):
+    """Ids of LIBRARIES ({name: id}) not in the add-on's sync state SYNC (sync.json) yet, but
+    for the names in SKIP."""
     synced = {library.split(':')[-1] for library in sync.get('Whitelist', [])}
-    return [library_id for library_id in libraries.values() if library_id not in synced]
+    return [library_id for name, library_id in libraries.items() if library_id not in synced and name not in skip]
 
 
 def sync_command(library_ids):
@@ -106,7 +108,7 @@ def read_sync(kdev):
 
 
 def started(kdev, seed_data, args):
-    missing = libraries_to_sync(read_sync(kdev), seed_data.get('libraries', {}))
+    missing = libraries_to_sync(read_sync(kdev), seed_data.get('libraries', {}), kdev.KODI_NO_SYNC)
     if not missing:
         return
     # the add-on takes sync requests once its library thread has started
