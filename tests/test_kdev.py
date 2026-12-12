@@ -641,3 +641,26 @@ class PoolRemove(unittest.TestCase):
 
     def test_a_pool_of_its_own_loses_its_template(self):
         self.assertEqual(self.remove('edge', False)[0], [])
+
+
+class FreshMachine(unittest.TestCase):
+    """What stopped a first setup on a new machine (2026-12-12), caught before it costs a run."""
+
+    def test_folders_of_another_owner_are_named(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            mine = os.path.join(folder, 'mine')
+            os.makedirs(mine)
+            self.assertEqual(kdev.foreign_owned([mine, os.path.join(folder, 'missing')], os.getuid()), [])
+            self.assertEqual(kdev.foreign_owned([mine], os.getuid() + 1), [mine])
+
+    def test_an_addon_folder_needs_its_addon_xml(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn('no addon.xml', kdev.addon_dir_problem(folder))
+            self.assertIn('build.py', kdev.addon_dir_problem(folder))
+            with open(os.path.join(folder, 'addon.xml'), 'w') as f:
+                f.write('<addon id="x"/>')
+            self.assertEqual(kdev.addon_dir_problem(folder), '')
+            self.assertIn('does not exist', kdev.addon_dir_problem(os.path.join(folder, 'nope')))
+        self.assertEqual(kdev.addon_dir_problem(''), '')

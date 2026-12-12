@@ -14,8 +14,9 @@ for f in guisettings.xml advancedsettings.xml; do
     [ -e "$KODI_HOME/userdata/$f" ] || cp "$SEED/$f" "$KODI_HOME/userdata/$f"
 done
 
+rm -f /tmp/kodi-dev-deps-failed
 python3 /usr/local/lib/kodi-dev/install_deps.py "$KODI_HOME/addons" \
-    || echo "kodi-dev: dependency install failed, continuing" >&2
+    || { echo "kodi-dev: dependency install failed, continuing" >&2; touch /tmp/kodi-dev-deps-failed; }
 
 rm -f /tmp/.X99-lock
 Xvfb :99 -screen 0 "${RESOLUTION}x24" -nolisten tcp &

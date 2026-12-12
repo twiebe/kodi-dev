@@ -377,13 +377,39 @@ def wait_for(check, timeout, what):
 
 # --- environment lifecycle --------------------------------------------------
 
+def foreign_owned(paths, uid):
+    """The paths that exist and belong to another user than uid."""
+    return [p for p in paths if os.path.exists(p) and os.stat(p).st_uid != uid]
+
+
+def addon_dir_problem(folder):
+    """Why ADDON_DIR cannot be mounted as an add-on, '' when it can (or none is set)."""
+    if not folder:
+        return ''
+    if not os.path.isdir(folder):
+        return 'ADDON_DIR {} does not exist'.format(folder)
+    if not os.path.exists(os.path.join(folder, 'addon.xml')):
+        return ('ADDON_DIR {} has no addon.xml: Jellyfin for Kodi and JellyCon generate it, '
+                'python3 build.py --version py3 in the checkout (needs pyyaml)').format(folder)
+    return ''
+
+
 def ensure_dirs():
     # kodi/addons too: Docker would make it, as root, for the add-on mounts in it
     paths = ['kodi/addons', 'jellyfin/config', 'jellyfin/cache', 'media', 'faults']
     if plex_enabled():
         paths += ['plex/config', 'plex/transcode', 'plex/media/movies', 'plex/media/shows']
+    paths = [os.path.join(DATA, path) for path in paths]
+    # one Docker made before kdev did (an older kdev, a first up): Kodi then cannot install
+    # the add-ons' dependencies into it, and Jellyfin for Kodi never starts
+    foreign = foreign_owned(paths, os.getuid())
+    if foreign:
+        print('kdev: giving back to you what Docker made as root: ' + ', '.join(foreign))
+        subprocess.run(['docker', 'run', '--rm'] + [a for p in foreign for a in ('-v', p + ':' + p)]
+                       + ['python:3.13-alpine', 'chown', '-R', '{}:{}'.format(os.getuid(), os.getgid())]
+                       + foreign, check=True)
     for path in paths:
-        os.makedirs(os.path.join(DATA, path), exist_ok=True)
+        os.makedirs(path, exist_ok=True)
 
 
 def kodi_ready():
@@ -391,9 +417,15 @@ def kodi_ready():
 
 
 def cmd_up(args):
+    problem = addon_dir_problem(env().get('ADDON_DIR', ''))
+    if problem:
+        die(problem)
     ensure_dirs()
     compose('up', '-d', '--build')
     cmd_wait(args)
+    if kodi_exec('test', '-e', '/tmp/kodi-dev-deps-failed', check=False) == 0:
+        die('Kodi is up, but the dependencies of its add-ons could not be installed, so an '
+            'add-on that needs one will not start. See: docker logs {}-kodi-1'.format(PROJECT))
 
 
 def cmd_down(args):

@@ -78,10 +78,34 @@ cp .env.example .env   # set ADDON_DIR and ADDON_ID
 ./kdev seed            # test media, Jellyfin setup, add-on profile
 ```
 
-The add-on folder must contain an `addon.xml`. JellyCon generates it:
-`python build.py --version py3` in the JellyCon checkout.
+The add-on folder must contain an `addon.xml`. Jellyfin for Kodi and JellyCon
+generate it: `python3 build.py --version py3` in the checkout (needs pyyaml).
+`kdev up` stops when it is missing.
 
 Start over from nothing: `./kdev reset --yes` (deletes `data/`).
+
+### A new machine
+
+The order matters: every pool copies the default pool's template, which is made
+from `data/` once, so `data/` has to be complete before the first `pool up`.
+
+1. Checkouts on the branches the tests expect: Jellyfin for Kodi on `release`,
+   with its `addon.xml` generated (above); the TMDb Helper fork on `release`
+   (the clone's default branch is upstream's, which Nightcity does not run with).
+2. `.env` with `ADDON_DIR`/`ADDON_ID` of Jellyfin for Kodi, then `./kdev up` and
+   `./kdev seed --extras`. With Jellyfin for Kodi in the profile the seed also
+   syncs the libraries into Kodi's databases (30 songs, 7 albums, 5 artists in
+   `MyMusic*.db`); tests of other add-ons count on those rows.
+3. The skin's own setup, e.g. Nightcity's `tools/kodidev_setup.py` (TMDb Helper,
+   the skin in `guisettings.xml`), then `./kdev seed --extras` once more and
+   `./kdev down`.
+4. Only now the pools: `./kdev pool up` for the skin, `KDEV_POOL=NAME ./kdev pool
+   up N --addon DIR --skin DIR` for an add-on's pools. A pool made earlier keeps
+   its old template: `KDEV_POOL=NAME ./kdev pool remove --yes`, then up again.
+
+`kdev up` checks two things that broke a first setup: a data folder Docker made
+as root before kdev did (it gives it back to you), and add-on dependencies Kodi
+could not install (it stops and names the log).
 
 ## Test data
 
