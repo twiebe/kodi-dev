@@ -148,6 +148,35 @@ class InstallScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()), ['script.other'])
 
+    def test_a_prefix_takes_its_newest_zip_as_without_arguments(self):
+        older = make_zip(self.cwd, 'skin.nightcity', '0.2~beta5')
+        newest = make_zip(self.cwd, 'skin.nightcity', '0.2')
+        os.utime(newest, (1000, 1000))  # the highest version counts, not the latest file
+        make_zip(self.cwd, 'plugin.video.jellybear', '0.3.1')
+        make_zip(self.cwd, 'script.other', '2.0')
+        result = self.run_script('skin.night', str(self.cwd / 'plugin.video.jelly'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(newest.name, result.stdout)
+        self.assertNotIn(older.name, result.stdout)
+        self.assertEqual(self.version('skin.nightcity'), '0.2')
+        self.assertEqual(sorted(p.name for p in (self.data / 'addons').iterdir()),
+                         ['plugin.video.jellybear', 'skin.nightcity'])
+
+    def test_a_prefix_of_several_addons_changes_nothing(self):
+        make_zip(self.cwd, 'skin.nightcity', '0.2')
+        make_zip(self.cwd, 'skin.confuse', '1.0')
+        result = self.run_script('skin.')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('several add-ons (skin.confuse skin.nightcity)', result.stderr)
+        self.assertNotIn('STARTED', result.stdout)
+        self.assertFalse((self.data / 'addons' / 'skin.nightcity').exists())
+
+    def test_a_prefix_may_name_plexkodiconnect(self):
+        make_zip(self.cwd, 'plugin.video.plexkodiconnect', '3.0')
+        result = self.run_script('plugin.video.plex')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.data / 'addons' / 'plugin.video.plexkodiconnect').is_dir())
+
     def test_skin_and_a_language_beyond_the_skin_fonts(self):
         make_zip(self.cwd, 'skin.confuse', '1.0')
         (self.data / 'addons' / 'resource.language.ja_jp').mkdir()
@@ -318,7 +347,7 @@ class InstallScript(unittest.TestCase):
 
     def test_refusals_change_nothing(self):
         make_zip(self.cwd, 'skin.confuse', '1.0')
-        for args in (['--lang', 'xyz1'], ['--skin', 'unknown'], ['missing.zip'], ['--skin']):
+        for args in (['--lang', 'xyz1'], ['--skin', 'unknown'], ['missing.zip'], ['missing'], ['--skin']):
             result = self.run_script(*args)
             self.assertEqual(result.returncode, 1, args)
             self.assertIn('nothing was changed', result.stderr, args)

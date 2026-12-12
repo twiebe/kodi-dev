@@ -12,7 +12,11 @@
 #                                            (plugin.video.plexkodiconnect*): it replaces the video
 #                                            library on its first start, so only when its zip is given.
 #   ./install-kodi-addons.sh A.zip [B.zip]   only these zips, any add-on: its id is the folder in the
-#                                            zip that holds addon.xml.
+#                                            zip that holds addon.xml. A name that is no file is a
+#                                            prefix: of the zips starting with it, the newest as above
+#                                            (highest version, then latest modification time), e.g.
+#                                            skin.nightcity or /dist/plugin.video.jellybear. They
+#                                            must all hold the same add-on.
 #   --skin NAME                              also switch Kodi to this skin, with either of the above:
 #                                            nightcity, confuse or a full id like skin.estuary. The skin
 #                                            has to be installed or among the zips.
@@ -157,7 +161,8 @@ print(ids[0])
 PY
 }
 
-# the newest zip of each plugin and skin among the zips given, as "id<tab>zip" lines
+# the newest zip of each plugin and skin among the zips given, as "id<tab>zip" lines;
+# with --any first, of every add-on, PlexKodiConnect included (a prefix the user gave)
 newest_zips() {
     python3 - "$@" <<'PY'
 import os, re, sys, zipfile, xml.etree.ElementTree as ET
@@ -205,8 +210,9 @@ def compare(a, b):
         return -1 if ea < eb else 1
     return component(ua, ub) or component(ra, rb)
 
+any_addon = sys.argv[1:2] == ['--any']
 best = {}
-for path in sys.argv[1:]:
+for path in sys.argv[2 if any_addon else 1:]:
     try:
         z = zipfile.ZipFile(path)
         names = [n for n in z.namelist() if n.count('/') == 1 and n.endswith('/addon.xml')]
@@ -217,9 +223,9 @@ for path in sys.argv[1:]:
         print(f'{path} is skipped: {e}', file=sys.stderr)
         continue
     addon, version = names[0].split('/')[0], root.get('version', '0')
-    if not addon.startswith(('plugin.', 'skin.', 'resource.font.')):
+    if not any_addon and not addon.startswith(('plugin.', 'skin.', 'resource.font.')):
         continue
-    if addon.startswith('plugin.video.plexkodiconnect'):
+    if not any_addon and addon.startswith('plugin.video.plexkodiconnect'):
         # PlexKodiConnect replaces the video library on its first start: only when its zip is given
         print(f'{path} is skipped: PlexKodiConnect only when its zip is given', file=sys.stderr)
         continue
@@ -431,8 +437,27 @@ if [ $# -gt 0 ]; then
     # only the zips given; all are checked before Kodi is stopped
     for zip in "$@"; do
         if [ ! -f "$zip" ]; then
-            echo "$zip: no such file, nothing was changed." >&2
-            exit 1
+            # a prefix: of the zips whose name starts with it, the newest as without arguments
+            # (highest version, then latest modification time); they must all be one add-on
+            shopt -s nullglob
+            matches=("$zip"*.zip)
+            shopt -u nullglob
+            if [ ${#matches[@]} -eq 0 ]; then
+                echo "$zip: no such file and no zip that starts with it, nothing was changed." >&2
+                exit 1
+            fi
+            found=$(newest_zips --any "${matches[@]}")
+            if [ -z "$found" ]; then
+                echo "$zip: no add-on zip starts with it, nothing was changed." >&2
+                exit 1
+            fi
+            if [ "$(printf '%s\n' "$found" | wc -l)" -gt 1 ]; then
+                echo "$zip starts the zips of several add-ons ($(printf '%s\n' "$found" | cut -f1 | paste -sd ' ' -)), nothing was changed." >&2
+                exit 1
+            fi
+            newest=${found#*$'\t'}
+            echo "$zip: taking the newest zip that starts with it, $newest"
+            zip=$newest
         fi
         id=$(zip_id "$zip") || { echo "Nothing was changed." >&2; exit 1; }
         if [ -n "$(zip_of "$id")" ]; then
